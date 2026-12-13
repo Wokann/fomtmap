@@ -1,0 +1,152 @@
+#include "sourceedit.h"
+#include <QFile>
+#include <QFileInfo>
+#include <QKeyEvent>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QSyntaxHighlighter>
+#include <QTextBlock>
+#include <QWheelEvent>
+#include <stdexcept>
+
+namespace {
+class MaryHighlighter final : public QSyntaxHighlighter
+{
+public:
+    explicit MaryHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
+private:
+    void highlightBlock(const QString &line) override
+    {
+        static const QRegularExpression token(
+            R"re((//.*)|("(?:\\.|[^"\\])*")|(#\w+|\b(?:if|else|while|void|return|const|char|switch|case|break|mary_text_table)\b)|(\b(?:EventScript_|gText_)\w+)|(\b[A-Z_][A-Z_0-9]+\b))re");
+        for (auto it=token.globalMatch(line);it.hasNext();) {
+            const auto m=it.next();
+            const QColor color(m.capturedStart(1)>=0?"#697e78":m.capturedStart(2)>=0?"#99531b":
+                m.capturedStart(3)>=0?"#6249ab":m.capturedStart(4)>=0?"#1565a0":"#087664");
+            setFormat(int(m.capturedStart()),int(m.capturedLength()),color);
+        }
+    }
+};
+[[noreturn]] void error(QString text) { throw std::runtime_error(text.toUtf8().constData()); }
+QByteArray contents(const QString &path)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) error(file.errorString());
+    const auto bytes=file.readAll();
+    if (file.error()!=QFile::NoError) error(file.errorString());
+    return bytes;
+}
+}
+
+SourceEdit::SourceEdit(QWidget *parent) : QPlainTextEdit(parent)
+{
+    new MaryHighlighter(document());
+    setLineWrapMode(WidgetWidth);
+    setReadOnly(true);
+}
+
+void SourceEdit::openFile(const QString &fileName,const QString &placeholder)
+{
+    path.clear();
+    setExtraSelections({});
+    setReadOnly(true);
+    setPlainText(placeholder);
+    if (fileName.isEmpty()) return;
+    original=contents(fileName);
+    bom=original.startsWith("\xEF\xBB\xBF");
+    auto raw=bom?original.mid(3):original;
+    crlf=raw.contains("\r\n");
+    if (crlf) {
+        QByteArray check=raw;
+        check.replace("\r\n","");
+        if (check.contains('\n')) error("Mixed line endings: "+fileName);
+        raw.replace("\r\n","\n");
+    }
+    auto text=QString::fromUtf8(raw);
+    if (raw.contains('\r') || raw.contains('\0') || text.toUtf8()!=raw)
+        error("Expected a UTF-8 source file: "+fileName);
+    setPlainText(text);
+    if (toPlainText()!=text) error("Non-roundtripping text: "+fileName);
+    path=fileName;
+    setReadOnly(false);
+    document()->setModified(false);
+}
+
+void SourceEdit::save()
+{
+    if (!modified()) return;
+    if (path.isEmpty() || QFileInfo(path).canonicalFilePath()!=path || contents(path)!=original)
+        error("Source changed on disk: "+path);
+    auto bytes=toPlainText().toUtf8();
+    if (crlf) bytes.replace("\n","\r\n");
+    if (bom) bytes.prepend("\xEF\xBB\xBF");
+    if (bytes!=original) {
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes)!=bytes.size() || !file.commit())
+            error(file.errorString());
+        if (contents(path)!=bytes) error("Read-back mismatch: "+path);
+        original=bytes;
+    }
+    document()->setModified(false);
+}
+
+void SourceEdit::scaleBy(int delta)
+{
+    const int target=delta==0?0:qBound(-4,zoom+delta,32);
+    zoomIn(target-zoom);
+    zoom=target;
+}
+
+void SourceEdit::goToLine(int line)
+{
+    auto block=document()->findBlockByNumber(qBound(0,line-1,document()->blockCount()-1));
+    setTextCursor(QTextCursor(block));
+    centerCursor();
+}
+
+bool SourceEdit::search(const QString &term,bool backwards)
+{
+    if (term.isEmpty()) return false;
+    const auto flags=backwards?QTextDocument::FindBackward:QTextDocument::FindFlags{};
+    const auto start=textCursor();
+    if (find(term,flags)) return true;
+    moveCursor(backwards?QTextCursor::End:QTextCursor::Start);
+    if (find(term,flags)) return true;
+    setTextCursor(start);
+    return false;
+}
+
+void SourceEdit::wheelEvent(QWheelEvent *e)
+{
+    if (e->modifiers().testFlag(Qt::ControlModifier) && e->angleDelta().y()) {
+        scaleBy(e->angleDelta().y()>0?1:-1);
+        e->accept();
+    } else QPlainTextEdit::wheelEvent(e);
+}
+
+void SourceEdit::keyPressEvent(QKeyEvent *e)
+{
+    if (e->matches(QKeySequence::Find)) { emit findRequested(); return; }
+    if (e->key()==Qt::Key_F3) { emit nextRequested(e->modifiers().testFlag(Qt::ShiftModifier)); return; }
+    if (e->modifiers().testFlag(Qt::ControlModifier)) {
+        switch (e->key()) {
+        case Qt::Key_Plus: case Qt::Key_Equal: scaleBy(1); return;
+        case Qt::Key_Minus: scaleBy(-1); return;
+        case Qt::Key_0: scaleBy(0); return;
+        case Qt::Key_G: emit lineRequested(); return;
+        default: break;
+        }
+    }
+    QPlainTextEdit::keyPressEvent(e);
+}
+
+void SourceEdit::mousePressEvent(QMouseEvent *e)
+{
+    if (e->button()==Qt::LeftButton && e->modifiers().testFlag(Qt::ControlModifier)) {
+        auto cursor=cursorForPosition(e->pos());
+        cursor.select(QTextCursor::WordUnderCursor);
+        emit follow(cursor.selectedText());
+        return;
+    }
+    QPlainTextEdit::mousePressEvent(e);
+}
