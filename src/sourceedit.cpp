@@ -4,6 +4,7 @@
 #include <QKeyEvent>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSyntaxHighlighter>
 #include <QTextBlock>
 #include <QWheelEvent>
@@ -114,6 +115,91 @@ bool SourceEdit::search(const QString &term,bool backwards)
     if (find(term,flags)) return true;
     setTextCursor(start);
     return false;
+}
+
+namespace {
+struct TextEntry {
+    QString name;
+    int begin, end;
+    QList<int> pages;
+};
+
+// Identify source declarations instead of comparing translated string contents.
+// A page marker only counts inside a quoted literal, never inside a comment.
+QList<TextEntry> entries(const QString &body)
+{
+    static const QRegularExpression token(
+        R"re(//[^\n]*|/\*[\s\S]*?\*/|("(?:\\.|[^"\\])*")|\b(?:const\s+)?char\s+(\w+)\s*\[\s*\]\s*=|;)re");
+    QList<TextEntry> result;
+    bool active=false;
+    for (auto it=token.globalMatch(body);it.hasNext();) {
+        const auto m=it.next();
+        if (m.capturedStart(2)>=0) {
+            const int start=int(m.capturedStart());
+            result.append({m.captured(2),start,int(body.size()),{start}});
+            active=true;
+        } else if (active && m.capturedStart(1)>=0) {
+            for (int p=int(m.capturedStart())+1;p+1<m.capturedEnd();++p) {
+                if (body[p]!='\\') continue;
+                if (body[++p]=='p') result.last().pages.append(p+1);
+            }
+        } else if (active && m.capturedView()==u";") {
+            result.last().end=int(m.capturedEnd());
+            active=false;
+        }
+    }
+    return result;
+}
+}
+
+SourceEdit::Position SourceEdit::position(bool regional) const
+{
+    Position p;
+    p.cursor=textCursor().position();
+    p.anchor=textCursor().anchor();
+    p.scrollX=horizontalScrollBar()->value();
+    p.scrollY=verticalScrollBar()->value();
+    if (!regional) return p;
+    for (const auto &entry:entries(toPlainText())) {
+        if (entry.begin>p.cursor) break;
+        p.variable=entry.name;
+        p.page=0;
+        while (p.page+1<entry.pages.size() && entry.pages[p.page+1]<=p.cursor) ++p.page;
+        const auto first=document()->findBlock(entry.pages.at(p.page));
+        p.row=textCursor().blockNumber()-first.blockNumber();
+        p.column=textCursor().positionInBlock();
+    }
+    return p;
+}
+
+SourceEdit::RestoreResult SourceEdit::restore(const Position &p)
+{
+    if (path.isEmpty()) return MissingFile;
+    if (p.variable.isEmpty()) {
+        auto cursor=textCursor();
+        const int end=document()->characterCount()-1;
+        cursor.setPosition(qMin(p.anchor,end));
+        cursor.setPosition(qMin(p.cursor,end),QTextCursor::KeepAnchor);
+        setTextCursor(cursor);
+        horizontalScrollBar()->setValue(p.scrollX);
+        verticalScrollBar()->setValue(p.scrollY);
+        return Exact;
+    }
+    for (const auto &entry:entries(toPlainText())) {
+        if (entry.name!=p.variable) continue;
+        const int page=qMin(p.page,int(entry.pages.size())-1);
+        const int start=entry.pages.at(page);
+        const int end=entry.pages.value(page+1,entry.end)-1;
+        const auto first=document()->findBlock(start);
+        const auto last=document()->findBlock(end);
+        auto block=document()->findBlockByNumber(qMin(first.blockNumber()+p.row,last.blockNumber()));
+        auto cursor=textCursor();
+        cursor.setPosition(qBound(start,block.position()+qMin(block.length()-1,p.column),end));
+        setTextCursor(cursor);
+        centerCursor();
+        return page==p.page?Exact:MissingPage;
+    }
+    return MissingVariable;
 }
 
 void SourceEdit::wheelEvent(QWheelEvent *e)

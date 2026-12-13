@@ -55,6 +55,13 @@ private slots:
         auto canvas=editor.findChild<Canvas*>("canvas");
         QCOMPARE(list->topLevelItemCount(),1);
         QCOMPARE(scripts->count(),1);
+        auto respond=[](QMessageBox::StandardButton key) {
+            QTimer::singleShot(0,qApp,[key]{
+                auto dlg=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+                QVERIFY(dlg);
+                dlg->button(key)->click();
+            });
+        };
         put("data/maps/custom/layout.inc",readFile(game+"/data/maps/farm/layout.inc"));
         put("src/map_data.cc","// #include \"data/maps/removed/layout.inc\"\n"+custom+farm);
         put("data/scripts/another_file.mary.c","void Start(void) {\n CallScript(VisitOrchard);\n}\n");
@@ -103,20 +110,38 @@ private slots:
         QVERIFY(viewer->toPlainText().contains("mary_text_table"));
         src->moveCursor(QTextCursor::End);
         src->insertPlainText(" // {Press}\\r\\n");
-        save->click();
+        auto region=editor.findChild<QComboBox*>("region");
+        const QByteArray us="mary_text_table {\n const char other[] = \"A\";\n const char fruit[] = \"US\"; }";
+        put("text/us/script/fruit.mary.h",us);
+        put("text/eu/script/fruit.mary.h","mary_text_table { const char other[] = \"EU\"; }");
+        respond(QMessageBox::Cancel);
+        region->setCurrentText("US");
+        QCOMPARE(region->currentText(),QString("JP"));
+        QVERIFY(src->modified());
+        QVERIFY(!readFile(tmp.filePath("text/jp/script/fruit.mary.h")).contains("Press"));
+        respond(QMessageBox::Save);
+        region->setCurrentText("US");
+        QCOMPARE(region->currentText(),QString("US"));
+        QCOMPARE(src->textCursor().blockNumber(),2);
+        QCOMPARE(readFile(tmp.filePath("text/us/script/fruit.mary.h")),us);
         QVERIFY(readFile(tmp.filePath("text/jp/script/fruit.mary.h")).endsWith("{Press}\\r\\n"));
         QVERIFY(!save->isEnabled());
+        src->insertPlainText("unsaved");
+        respond(QMessageBox::Discard);
+        region->setCurrentText("EU");
+        QCOMPARE(readFile(tmp.filePath("text/us/script/fruit.mary.h")),us);
+        QVERIFY(editor.statusBar()->currentMessage().contains("fruit"));
+        region->setCurrentText("DE");
+        QVERIFY(src->isReadOnly());
+        QVERIFY(src->toPlainText().contains("No source"));
+        region->setCurrentText("US");
+        QCOMPARE(src->textCursor().blockNumber(),2);
+        QVERIFY(!src->isReadOnly());
+        region->setCurrentText("JP");
         list->setCurrentItem(list->topLevelItem(0));
         editor.findChild<QPushButton*>("erase")->click();
         QTest::mouseClick(canvas,Qt::LeftButton,{},QPoint(5,5));
         QVERIFY(save->isEnabled());
-        auto respond=[](QMessageBox::StandardButton key) {
-            QTimer::singleShot(0,qApp,[key]{
-                auto dlg=qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-                QVERIFY(dlg);
-                dlg->button(key)->click();
-            });
-        };
         respond(QMessageBox::Cancel);
         reload->click();
         QVERIFY(save->isEnabled());
@@ -125,8 +150,8 @@ private slots:
         QVERIFY(!save->isEnabled());
         const auto bytes=readFile(tmp.filePath("graphics/maps/farm/farm_layer_0.map"));
         QCOMPARE(bytes.left(2),QByteArray::fromHex("ff03"));
-        auto layer=editor.findChild<QComboBox*>("layer");
-        layer->setCurrentIndex(3);
+        auto layer=editor.findChild<QButtonGroup*>("layer");
+        layer->button(3)->click();
         auto terrain=editor.findChild<QComboBox*>("terrain");
         terrain->setCurrentIndex(5);
         editor.findChild<QPushButton*>("paint")->click();
@@ -165,7 +190,7 @@ private slots:
         auto canvas = editor.findChild<Canvas*>("canvas");
         auto save = editor.findChild<QPushButton*>("save");
         auto lng = editor.findChild<QComboBox*>("language");
-        auto layer = editor.findChild<QComboBox*>("layer");
+        auto layer = editor.findChild<QButtonGroup*>("layer");
         QVERIFY(canvas && save && lng && layer);
         auto shot = [&](const QString &name) {
             QCoreApplication::processEvents();
@@ -175,14 +200,28 @@ private slots:
         shot("farm");
         auto tabs=editor.findChild<QTabWidget*>("tabs");
         auto sceneList=editor.findChild<QTreeWidget*>("scenes");
-        tabs->setCurrentIndex(2);
+        auto modes=editor.findChild<QButtonGroup*>("overlay");
+        QCOMPARE(modes->buttons().size(),5);
+        for (int i=4;i>=0;--i) {
+            QVERIFY(modes->button(i)->isVisible());
+            QTest::mouseClick(modes->button(i),Qt::LeftButton);
+            QCOMPARE(modes->checkedId(),i);
+        }
+        QVERIFY(sceneList->isVisible());
         QCOMPARE(sceneList->topLevelItemCount(),7);
+        QCOMPARE(sceneList->topLevelItem(0)->checkState(0),Qt::Checked);
+        QCOMPARE(sceneList->topLevelItem(3)->checkState(0),Qt::Checked);
+        QCOMPARE(sceneList->topLevelItem(5)->checkState(0),Qt::Checked);
+        QVERIFY(!save->isEnabled());
         sceneList->topLevelItem(2)->setCheckState(0,Qt::Checked);
         sceneList->topLevelItem(4)->setCheckState(0,Qt::Checked);
         QVERIFY(!editor.findChild<QPushButton*>("paint")->isEnabled());
         QVERIFY(!save->isEnabled());
         shot("progress");
         editor.findChild<QPushButton*>("base")->click();
+        editor.findChild<QComboBox*>("region")->setCurrentText("EU");
+        QVERIFY(!editor.findChild<QPushButton*>("base")->isEnabled());
+        editor.findChild<QComboBox*>("region")->setCurrentText("JP");
         QVERIFY(editor.findChild<QPushButton*>("paint")->isEnabled());
         QVERIFY(!save->isEnabled());
         tabs->setCurrentIndex(0);
@@ -204,7 +243,14 @@ private slots:
             QCOMPARE(save->font().pointSizeF(),QApplication::font().pointSizeF());
             if (lang!="zh_CN") shot("farm-"+lang);
         }
-        layer->setCurrentIndex(3);
+        auto bg2=editor.findChild<QCheckBox*>("visible1");
+        bg2->click();
+        for (int i=0;i<4;++i) {
+            QVERIFY(layer->button(i)->isVisible());
+            QTest::mouseClick(layer->button(i),Qt::LeftButton);
+            QCOMPARE(layer->checkedId(),i);
+            QVERIFY(!bg2->isChecked());
+        }
         auto events = editor.findChild<QTreeWidget*>("events");
         QVERIFY(events->topLevelItemCount()>0);
         for (int i=0;i<events->topLevelItemCount();++i) {
@@ -220,6 +266,76 @@ private slots:
         editor.findChild<QTabBar*>("sourceTabs")->setCurrentIndex(1);
         QVERIFY(src->toPlainText().contains("はちの巣"));
         shot("events");
+        // The doghouse script has translations of different lengths and page counts.
+        auto region=editor.findChild<QComboBox*>("region");
+        auto page=editor.findChild<QTabBar*>("sourceTabs");
+        auto browser=editor.findChild<QScrollArea*>("canvasView");
+        sceneList->topLevelItem(2)->setCheckState(0,Qt::Checked);
+        sceneList->topLevelItem(4)->setCheckState(0,Qt::Checked);
+        for (int i=0;i<events->topLevelItemCount();++i) {
+            auto item=events->topLevelItem(i);
+            if (item->text(1).contains("0155")) {
+                events->setCurrentItem(item);
+                emit events->itemActivated(item,1);
+                break;
+            }
+        }
+        page->setCurrentIndex(1);
+        QVERIFY(src->find("…んだけど"));
+        const QString selectedScript=events->currentItem()->data(1,Qt::UserRole).toString();
+        const auto cell=canvas->selected();
+        QVERIFY(cell.x()>=0);
+        emit canvas->requestZoom(1,cell*canvas->pitch());
+        QCoreApplication::processEvents();
+        const auto x=browser->horizontalScrollBar()->value();
+        const auto y=browser->verticalScrollBar()->value();
+        const int zoomed=canvas->scale();
+        modes->button(2)->click();
+        for (const QString code: {"US","EU","DE","JP"}) {
+            region->setCurrentText(code);
+            QCoreApplication::processEvents();
+            QCOMPARE(region->currentText(),code);
+            QVERIFY(!src->isHidden() && src->isVisible());
+            QCOMPARE(page->currentIndex(),1);
+            QVERIFY(src->toolTip().contains("/text/"+code.toLower()+"/"));
+            const auto prefix=src->toPlainText().left(src->textCursor().position()+1);
+            QVERIFY(prefix.contains("AfterCollection[]"));
+            if (code!="DE") QVERIFY(prefix.contains("\\p"));
+            QCOMPARE(canvas->scale(),zoomed);
+            QCOMPARE(canvas->selected(),cell);
+            QCOMPARE(layer->checkedId(),3);
+            QVERIFY(!bg2->isChecked());
+            QCOMPARE(modes->checkedId(),2);
+            QCOMPARE(tabs->currentIndex(),1);
+            QCOMPARE(sceneList->topLevelItem(2)->checkState(0),Qt::Checked);
+            QCOMPARE(sceneList->topLevelItem(4)->checkState(0),Qt::Checked);
+            QCOMPARE(browser->horizontalScrollBar()->value(),x);
+            QCOMPARE(browser->verticalScrollBar()->value(),y);
+            QVERIFY(events->currentItem());
+            QCOMPARE(events->currentItem()->data(1,Qt::UserRole).toString(),selectedScript);
+            QVERIFY(!save->isEnabled());
+            if (code=="US") shot("compare-us");
+            if (code=="JP") shot("compare-jp");
+        }
+        for (const QString lang: {"en","ja","de","zh_CN"}) {
+            const auto cursor=src->textCursor().position();
+            lng->setCurrentIndex(lng->findData(lang));
+            QCoreApplication::processEvents();
+            QCOMPARE(src->textCursor().position(),cursor);
+            QCOMPARE(page->currentIndex(),1);
+            QCOMPARE(sceneList->topLevelItem(2)->checkState(0),Qt::Checked);
+            QVERIFY(events->currentItem());
+            QCOMPARE(events->currentItem()->data(1,Qt::UserRole).toString(),selectedScript);
+            QCOMPARE(canvas->selected(),cell);
+            QCOMPARE(browser->verticalScrollBar()->value(),y);
+            QCOMPARE(modes->checkedId(),2);
+        }
+        page->setCurrentIndex(0);
+        src->moveCursor(QTextCursor::End);
+        const auto scriptPosition=src->textCursor().position();
+        region->setCurrentText("US");
+        QCOMPARE(page->currentIndex(),0);
+        QCOMPARE(src->textCursor().position(),scriptPosition);
         auto list = editor.findChild<QTreeWidget*>("layouts");
         list->setCurrentItem(list->topLevelItem(63));
         QVERIFY(!editor.findChild<QComboBox*>("terrain")->isEnabled());

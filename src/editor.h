@@ -37,7 +37,7 @@ private:
     QList<std::function<void()>> translations;
     QWidget *workspace = nullptr;
     QLabel *mapTitle, *sizeInfo, *status, *changed, *selected, *eventInfo, *assetInfo, *brushInfo;
-    QComboBox *regionBox, *languageBox, *palette, *layer, *overlay, *terrain, *scripts, *bank;
+    QComboBox *regionBox, *languageBox, *palette, *terrain, *scripts, *bank;
     QLineEdit *search;
     QTreeWidget *maps, *events;
     QScrollArea *view, *sheet;
@@ -48,10 +48,15 @@ private:
     QWidget *sourcePanel;
     SourceEdit *source;
     int loadedTab=0;
+    SourceEdit::Position pendingPosition;
+    int pendingCursor=-1;
+    QString missingEvent;
+    QString eventKey() const;
+    bool switchRegion(const QString &region);
     bool leaveSource();
     void editActions();
     QCheckBox *visible[3], *flipX, *flipY;
-    QButtonGroup *tools;
+    QButtonGroup *tools, *overlay, *layer;
     QPushButton *saveButton, *backButton, *sourceBack, *external, *zoomText, *undoButton, *redoButton;
     QStringList viewedScripts;
     QString sourcePath;
@@ -61,6 +66,8 @@ private:
     Project preview;
     bool previewing=false;
     QTreeWidget *sceneList;
+    QHash<QString,QStringList> choicesByMap;
+    void rememberScenes();
     QLabel *sceneInfo;
     QPushButton *baseButton;
     const Layout &displayed() const { return previewing ? preview.map : project.map; }

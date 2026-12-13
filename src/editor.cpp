@@ -204,10 +204,11 @@ QWidget *Editor::toolbar()
     line->addWidget(languageBox);
     connect(regionBox,&QComboBox::currentTextChanged,this,[this](const QString &value){
         if (project.root.isEmpty()) return;
-        if (!openProject(project.root,value.toLower(),project.map.name)) {
-            QSignalBlocker guard(regionBox);
-            regionBox->setCurrentText(project.region.toUpper());
-        }
+        const auto target=value.toLower();
+        QSignalBlocker guard(regionBox);
+        // A pending save belongs to the old region, including its visible label.
+        regionBox->setCurrentText(project.region.toUpper());
+        switchRegion(target);
     });
     return top;
 }
@@ -235,6 +236,28 @@ QWidget *Editor::browser()
     maps->setUniformRowHeights(true);
     maps->setTextElideMode(Qt::ElideRight);
     panel->addWidget(maps,1);
+    // Keep scene selection available while browsing tiles, scripts and events.
+    auto sceneFrame = new QWidget;
+    sceneFrame->setObjectName("sceneFrame");
+    auto sceneBox = new QVBoxLayout(sceneFrame);
+    sceneBox->setContentsMargins(0,3,0,0);
+    auto sceneCaption=label("Scenes");
+    sceneCaption->setObjectName("caption");
+    baseButton=button("Return to base","base");
+    sceneBox->addWidget(row({sceneCaption,nullptr,baseButton}));
+    sceneList=new QTreeWidget;
+    sceneList->setObjectName("scenes");
+    sceneList->setColumnCount(2);
+    sceneList->setRootIsDecorated(false);
+    sceneList->setMinimumHeight(85);
+    sceneList->header()->setSectionResizeMode(QHeaderView::Stretch);
+    sceneBox->addWidget(sceneList);
+    sceneInfo=label("");
+    sceneInfo->setWordWrap(true);
+    sceneInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    sceneBox->addWidget(sceneInfo);
+    bind(sceneFrame,"Partial preview. Animation and other runtime effects are omitted.","toolTip");
+    panel->addWidget(sceneFrame);
     issues = button("","issues");
     issues->hide();
     panel->addWidget(issues);
@@ -299,6 +322,20 @@ QWidget *Editor::middle()
     bind(grid,"Grid");
     toolRow->addWidget(grid);
     box->addLayout(toolRow);
+    auto modes=new QHBoxLayout;
+    modes->setSpacing(3);
+    overlay=new QButtonGroup(this);
+    overlay->setObjectName("overlay");
+    const QStringList overlays{"No overlay","Collision","Events","Water","All"};
+    for (int i=0;i<overlays.size();++i) {
+        auto mode=button(overlays[i],"overlay"+number(i));
+        mode->setCheckable(true);
+        overlay->addButton(mode,i);
+        modes->addWidget(mode);
+    }
+    modes->addStretch();
+    overlay->button(0)->setChecked(true);
+    box->addLayout(modes);
     center = new QSplitter(Qt::Vertical);
     center->setChildrenCollapsible(false);
     view = new QScrollArea;
@@ -452,15 +489,29 @@ QWidget *Editor::inspector()
     right->setObjectName("right");
     right->setMinimumWidth(286);
     auto box = new QVBoxLayout(right);
-    layer = new QComboBox; layer->setObjectName("layer");
-    choices(layer,{"Ground","Middle","Top","Terrain"});
+    layer = new QButtonGroup(this);
+    layer->setObjectName("layer");
+    auto editRow=new QHBoxLayout;
+    editRow->setSpacing(3);
+    editRow->addWidget(label("Active layer"));
+    const QStringList names{"Ground","Middle","Top","Terrain"};
+    for (int i=0;i<4;++i) {
+        auto b=button(i==3?"Terrain":"","layer"+number(i));
+        if (i<3) b->setText("BG"+number(3-i));
+        bind(b,names.at(i),"toolTip");
+        b->setCheckable(true);
+        layer->addButton(b,i);
+        editRow->addWidget(b);
+    }
+    layer->button(0)->setChecked(true);
+    box->addLayout(editRow);
     palette = new QComboBox; palette->setObjectName("palette");
     choices(palette,{"Day","Night"});
-    box->addWidget(row({label("Edit"),layer,nullptr,palette}));
-    for (int i=0; i<3; ++i) visible[i] = new QCheckBox("BG"+number(3-i));
-    overlay = new QComboBox; overlay->setObjectName("overlay");
-    choices(overlay,{"No overlay","Collision","Events","Water","All"});
-    box->addWidget(row({visible[0],visible[1],visible[2],nullptr,overlay}));
+    for (int i=0; i<3; ++i) {
+        visible[i]=new QCheckBox("BG"+number(3-i));
+        visible[i]->setObjectName("visible"+number(i));
+    }
+    box->addWidget(row({label("Visible"),visible[0],visible[1],visible[2],nullptr,palette},4));
     selected = label("");
     selected->setObjectName("caption");
     box->addWidget(selected);
@@ -506,25 +557,6 @@ QWidget *Editor::inspector()
     events->setColumnWidth(0,76);
     eventBox->addWidget(events,1);
     tabs->addTab(eventPage,"");
-    auto scenesPage=new QWidget;
-    auto sceneBox=new QVBoxLayout(scenesPage);
-    sceneBox->setContentsMargins(0,6,0,0);
-    sceneList=new QTreeWidget;
-    sceneList->setObjectName("scenes");
-    sceneList->setColumnCount(2);
-    sceneList->setColumnWidth(0,148);
-    sceneList->setRootIsDecorated(false);
-    sceneBox->addWidget(sceneList,1);
-    sceneInfo=label("");
-    sceneInfo->setWordWrap(true);
-    sceneInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    sceneBox->addWidget(sceneInfo);
-    auto note=label("Partial preview. Animation and other runtime effects are omitted.");
-    note->setWordWrap(true);
-    sceneBox->addWidget(note);
-    baseButton=button("Return to base","base");
-    sceneBox->addWidget(baseButton);
-    tabs->addTab(scenesPage,"");
     connect(sceneList,&QTreeWidget::currentItemChanged,this,&Editor::describeScene);
     connect(sceneList,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item) {
         QSignalBlocker guard(sceneList);
@@ -538,6 +570,7 @@ QWidget *Editor::inspector()
         }
         sceneList->setCurrentItem(item);
         describeScene();
+        rememberScenes();
         previewScenes();
         centerAt(patch.area.center());
     });
@@ -545,12 +578,12 @@ QWidget *Editor::inspector()
         QSignalBlocker guard(sceneList);
         for (int i=0;i<sceneList->topLevelItemCount();++i)
             sceneList->topLevelItem(i)->setCheckState(0,Qt::Unchecked);
+        rememberScenes();
         previewScenes();
     });
     translations.append([this]{
         tabs->setTabText(0,t("Tiles"));
         tabs->setTabText(1,t("Terrain & events").replace("&","&&"));
-        tabs->setTabText(2,t("Scenes"));
         sceneList->setHeaderLabels({t("Progress"),t("State")});
         events->setHeaderLabels({t("Trigger"),t("Script")});
     });
@@ -568,6 +601,7 @@ QWidget *Editor::inspector()
     connect(show,&QPushButton::clicked,this,[this]{displayScript(scripts->currentText());});
     connect(scripts->lineEdit(),&QLineEdit::returnPressed,show,&QPushButton::click);
     connect(events,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *it){
+        events->setCurrentItem(it);
         const int i = it->data(0,Qt::UserRole).toInt();
         const auto name = it->data(1,Qt::UserRole).toString();
         QPoint pos(i%project.map.width,i/project.map.width);
@@ -582,16 +616,16 @@ QWidget *Editor::inspector()
         centerAt(pos);
         scripts->setCurrentText(it->data(1,Qt::UserRole).toString());
     });
-    connect(layer,&QComboBox::currentIndexChanged,this,&Editor::updateLayer);
+    connect(layer,&QButtonGroup::idToggled,this,[this](int,bool checked){if (checked) updateLayer();});
     connect(tabs,&QTabWidget::currentChanged,this,[this](int index){
-        if (!index && active()==-1) layer->setCurrentIndex(0);
+        if (!index && active()==-1) layer->button(0)->setChecked(true);
     });
     connect(terrain,&QComboBox::activated,this,[this]{
-        layer->setCurrentIndex(3);
+        layer->button(3)->setChecked(true);
         tools->button(Canvas::Paint)->click();
     });
     connect(palette,&QComboBox::currentIndexChanged,this,[this]{render(); updateBrush();});
-    connect(overlay,&QComboBox::currentIndexChanged,this,&Editor::updateMarks);
+    connect(overlay,&QButtonGroup::idToggled,this,[this](int,bool on){if (on) updateMarks();});
     connect(bank,&QComboBox::currentIndexChanged,this,&Editor::updateBrush);
     for (auto b : {flipX,flipY}) connect(b,&QCheckBox::toggled,this,&Editor::updateBrush);
     for (auto b : visible) connect(b,&QCheckBox::toggled,this,&Editor::render);
@@ -629,6 +663,9 @@ void Editor::chooseProject()
 
 bool Editor::openProject(const QString &folder,const QString &region,const QString &map)
 {
+    if (!project.root.isEmpty() && QDir(folder).canonicalPath()==project.root
+        && region.toLower()!=project.region && (map.isEmpty() || map==project.map.name))
+        return switchRegion(region.toLower());
     if (!canLeave()) return false;
     try {
         Project p;
@@ -643,6 +680,7 @@ bool Editor::openProject(const QString &folder,const QString &region,const QStri
     QSettings().setValue("region",project.region);
     QSignalBlocker guard(regionBox);
     regionBox->setCurrentText(project.region.toUpper());
+    choicesByMap.clear();
     refresh(true);
     return true;
 }
@@ -650,45 +688,110 @@ bool Editor::openProject(const QString &folder,const QString &region,const QStri
 void Editor::rescan()
 {
     if (project.root.isEmpty()) { chooseProject(); return; }
-    if (!canLeave()) return;
-    const auto name=project.map.name;
-    const auto script=viewedScripts.isEmpty()?scripts->currentText():viewedScripts.last();
-    const bool reading=sourcePanel->isVisible();
-    const auto sourceTab=sourceTabs->currentIndex();
+    switchRegion(project.region);
+}
+
+bool Editor::switchRegion(const QString &region)
+{
+    if (!canLeave()) return false;
+    // Capture identifiers before any list or document is rebuilt. UI labels and row
+    // offsets are deliberately excluded from the identity of an event or scene.
+    const QString name=project.map.name;
+    const auto event=eventKey();
+    const auto scriptHistory=viewedScripts;
+    const auto script=scripts->currentText();
+    const bool reading=!sourcePanel->isHidden() && !scriptHistory.isEmpty();
+    const auto page=sourceTabs->currentIndex();
+    const auto location=(pendingCursor==source->textCursor().position() && !source->modified())
+        ? pendingPosition : source->position(page==1);
+    const auto filter=search->text();
     const auto point=canvas->selected();
     const auto scroll=scrollPos(view);
-    const int previous=layer->currentIndex();
-    const auto mode=overlay->currentIndex();
-    const auto tab=tabs->currentIndex();
+    const auto mapsOffset=maps->verticalScrollBar()->value();
+    const auto panelSizes=center->sizes();
+    const bool expanded=view->isHidden();
+    const int previous=layer->checkedId(),mode=overlay->checkedId(),tab=tabs->currentIndex();
+    const int tile=brush, operation=tools->checkedId();
+    bool shown[3];
+    for (int i=0;i<3;++i) shown[i]=visible[i]->isChecked();
+    const int sceneIndex=sceneList->indexOfTopLevelItem(sceneList->currentItem());
+    const auto focusedScene=sceneIndex>=0?scenes.patches[sceneIndex].symbol:QString();
+    const auto prior=history;
     Project next;
     try {
-        next.open(project.root,project.region);
+        next.open(project.root,region);
         next.load(next.names.contains(name)?name:next.names.first());
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
-        return;
+        return false;
     }
     project=std::move(next);
+    const QSignalBlocker regionGuard(regionBox);
+    regionBox->setCurrentText(project.region.toUpper());
+    QSettings().setValue("region",project.region);
     refresh(true);
+    QStringList notices;
+    for (const auto &place:prior)
+        if (project.names.contains(place.map)) history.append(place);
+    backButton->setEnabled(!history.isEmpty());
     if (project.map.name==name) {
-        if (static_cast<QStandardItemModel*>(layer->model())->item(previous)->isEnabled())
-            layer->setCurrentIndex(previous);
-        overlay->setCurrentIndex(mode);
+        search->setText(filter);
+        maps->verticalScrollBar()->setValue(mapsOffset);
+        QStringList unmatched=choicesByMap.value(name);
+        for (int i=0;i<scenes.patches.size();++i) {
+            const auto &symbol=scenes.patches[i].symbol;
+            unmatched.removeAll(symbol);
+            if (symbol==focusedScene) sceneList->setCurrentItem(sceneList->topLevelItem(i));
+        }
+        if (!unmatched.isEmpty()) notices<<t("Missing scene: %1").arg(unmatched.join(", "));
+        if (layer->button(previous)->isEnabled()) layer->button(previous)->setChecked(true);
+        for (int i=0;i<3;++i) visible[i]->setChecked(shown[i] && visible[i]->isEnabled());
+        overlay->button(mode)->setChecked(true);
         tabs->setCurrentIndex(tab);
+        if (tile<project.map.tileCount) brush=tile;
+        updateBrush();
+        if (tools->button(operation) && tools->button(operation)->isEnabled())
+            tools->button(operation)->click();
         inspect(point);
-        panTo(view,scroll);
-    }
-    if (!script.isEmpty() && project.scripts().contains(script)) {
-        scripts->setCurrentText(script);
-        if (reading) {
-            displayScript(script);
-            sourceTabs->setCurrentIndex(sourceTab);
+        missingEvent=event;
+        updateEvents();
+        if (!missingEvent.isEmpty()) notices<<t("Missing event: %1").arg(event.section('/',1));
+    } else notices<<t("Layout removed")+" "+name;
+
+    if (reading) {
+        viewedScripts=scriptHistory;
+        sourceBack->setEnabled(viewedScripts.size()>1);
+        sourcePanel->show();
+        view->setVisible(!expanded);
+        if (!expanded) center->setSizes(panelSizes);
+        const QSignalBlocker guard(sourceTabs);
+        sourceTabs->setCurrentIndex(page);
+        readSource();
+        const auto result=source->restore(location);
+        if (result!=SourceEdit::Exact) {
+            pendingCursor=source->textCursor().position();
+            pendingPosition=location;
+            if (result==SourceEdit::MissingFile)
+                notices<<t("No source for this region")+" · "+viewedScripts.last();
+            if (result==SourceEdit::MissingVariable)
+                notices<<t("Missing text: %1").arg(location.variable);
+            if (result==SourceEdit::MissingPage)
+                notices<<t("Page %1 missing in %2. Showing the last page.").arg(location.page+1).arg(location.variable);
         }
     }
-    QString summary=t("%1 layouts · %2 scripts").arg(project.names.size()).arg(project.scripts().size());
-    if (name!=project.map.name) summary+="  ·  "+t("Layout removed")+" "+name;
-    if (reading && !sourcePanel->isVisible()) summary+="  ·  "+t("Script removed")+" "+script;
-    status->setText(summary);
+    if (!script.isEmpty()) scripts->setCurrentText(script);
+    if (project.map.name==name) panTo(view,scroll);
+    if (!notices.isEmpty()) {
+        const auto message=notices.join("  ·  ");
+        statusBar()->showMessage(message,15000);
+        issues->setVisible(true);
+        project.warnings.append(notices);
+        issues->setText(t("Source checks")+" · "+number(project.warnings.size()));
+    } else {
+        statusBar()->clearMessage();
+        status->setText(t("%1 layouts · %2 scripts").arg(project.names.size()).arg(project.scripts().size()));
+    }
+    return true;
 }
 
 bool Editor::navigate(const QString &name, bool remember)
@@ -722,6 +825,9 @@ void Editor::back()
 
 void Editor::refresh(bool newProject)
 {
+    events->clear();
+    missingEvent.clear();
+    pendingCursor=-1;
     previewing=false;
     preview={};
     canvas->setImage({},true);
@@ -735,7 +841,20 @@ void Editor::refresh(bool newProject)
         sceneList->clear();
     }
     listScenes();
-    previewScenes();
+    // Only the first visit uses the game's initial upgrade levels. An explicitly
+    // empty selection means "base only" and must survive reloads and region changes.
+    {
+        QSignalBlocker guard(sceneList);
+        const auto &name=project.map.name;
+        const bool first=!choicesByMap.contains(name);
+        for (int i=0;i<scenes.patches.size();++i) {
+            const auto &patch=scenes.patches[i];
+            bool on=first ? ((name=="farm" || name=="farm_winter") && patch.label=="Level 0")
+                          : choicesByMap.value(name).contains(patch.symbol);
+            sceneList->topLevelItem(i)->setCheckState(0,on?Qt::Checked:Qt::Unchecked);
+        }
+        if (first) rememberScenes();
+    }
     workspace->setEnabled(true);
     issues->setText(t("Source checks")+" · "+number(project.warnings.size()));
     issues->setVisible(!project.warnings.isEmpty());
@@ -776,18 +895,18 @@ void Editor::refresh(bool newProject)
         visible[i]->setChecked(present);
         visible[i]->setEnabled(present);
         visible[i]->setToolTip(m.layers.value(i));
-        static_cast<QStandardItemModel*>(layer->model())->item(i)->setEnabled(present);
+        layer->button(i)->setEnabled(present);
     }
-    static_cast<QStandardItemModel*>(layer->model())->item(3)->setEnabled(!m.grid.isEmpty());
+    layer->button(3)->setEnabled(!m.grid.isEmpty());
     canvas->setImage({},true);
-    layer->setCurrentIndex(0);
+    layer->button(0)->setChecked(true);
     tools->button(Canvas::Inspect)->click();
-    overlay->setCurrentIndex(0);
+    overlay->button(0)->setChecked(true);
     render();
     updateLayer();
     zoom(canvas->scale());
     panTo(view,{0,0});
-    updateEvents();
+    previewScenes();
     updateBrush();
     updateInfo({-1,-1});
 }
@@ -833,6 +952,7 @@ void Editor::displayScript(const QString &symbol, bool remember)
 
 void Editor::readSource()
 {
+    pendingCursor=-1;
     if (viewedScripts.isEmpty()) return;
     const auto name = viewedScripts.last();
     try {
@@ -861,9 +981,19 @@ void Editor::readSource()
     updateDirty();
 }
 
+QString Editor::eventKey() const
+{
+    const auto *it=events->currentItem();
+    return it?it->data(1,Qt::UserRole+1).toString():missingEvent;
+}
+
 void Editor::updateEvents()
 {
     const auto &m = displayed();
+    const auto previous=eventKey();
+    const auto offset=events->verticalScrollBar()->value();
+    const int oldCell=events->currentItem()?events->currentItem()->data(0,Qt::UserRole).toInt():-1;
+    QTreeWidgetItem *restore=nullptr;
     QSignalBlocker guard(terrain);
     const int old = terrain->currentIndex();
     terrain->clear();
@@ -883,15 +1013,24 @@ void Editor::updateEvents()
         terrain->addItem(number(i)+"  "+desc);
         auto addEvent = [&](const QString &symbol, const QString &kind) {
             if (symbol.isEmpty() || first[i]<0) return;
-            auto item = new QTreeWidgetItem(events,{number(i)+" "+kind,shortScript(symbol)});
+            auto item = new QTreeWidgetItem(events,{number(i)+" "+t(kind),shortScript(symbol)});
+            const auto key=kind+"/"+symbol;
+            item->setData(1,Qt::UserRole+1,key);
+            if (key==previous && (!restore || first[i]==oldCell)) restore=item;
             item->setData(0,Qt::UserRole,first[i]);
             item->setData(1,Qt::UserRole,symbol);
             item->setToolTip(1,symbol+"\n"+t("%1 cells").arg(counts[i]));
             item->setForeground(0,QColor("#166957"));
         };
-        addEvent(attr.step,t("Step"));
-        addEvent(attr.interact,t("Use"));
+        addEvent(attr.step,"Step");
+        addEvent(attr.interact,"Use");
     }
+    if (restore) {
+        events->setCurrentItem(restore);
+        events->verticalScrollBar()->setValue(offset);
+        events->scrollToItem(restore,QAbstractItemView::EnsureVisible);
+    }
+    missingEvent=restore?QString():previous;
     if (old>=0 && old<terrain->count()) terrain->setCurrentIndex(old);
     eventInfo->setText(m.grid.isEmpty()?t("No terrain grid"):t("Double-click a trigger to read its script."));
     if (canvas->inBounds(canvas->selected())) inspect(canvas->selected());
@@ -942,12 +1081,9 @@ void Editor::updateLayer()
 {
     const bool isTerrain=active()==-1;
     tabs->setCurrentIndex(isTerrain?1:0);
-    if (isTerrain && !overlay->currentIndex()) overlay->setCurrentIndex(4);
-    tools->button(Canvas::Erase)->setEnabled(!isTerrain);
+    if (isTerrain && !overlay->checkedId()) overlay->button(4)->setChecked(true);
+    tools->button(Canvas::Erase)->setEnabled(!isTerrain && !previewing);
     if (isTerrain && tools->checkedId()==Canvas::Erase) tools->button(Canvas::Inspect)->click();
-    if (!isTerrain) visible[active()]->setChecked(true);
-    if (!isTerrain && !project.map.name.isEmpty()) layer->setToolTip(project.map.layers.value(active()));
-    else layer->setToolTip(project.map.terrain);
     updateInfo(canvas->selected());
 }
 
@@ -968,7 +1104,7 @@ void Editor::updateBrush()
 void Editor::updateMarks()
 {
     const auto &m = displayed();
-    const int mode=overlay->currentIndex();
+    const int mode=overlay->checkedId();
     if (m.grid.isEmpty() || mode==0) {canvas->setMarks({});return;}
     QImage mask(m.width,m.height,QImage::Format_ARGB32);
     mask.fill(Qt::transparent);
@@ -1024,7 +1160,7 @@ void Editor::queueRender()
     });
 }
 
-int Editor::active() const { return layer->currentIndex()==3?-1:layer->currentIndex(); }
+int Editor::active() const { return layer->checkedId()==3?-1:layer->checkedId(); }
 
 int Editor::value(int channel,int index) const
 {
@@ -1187,6 +1323,10 @@ void Editor::closeEvent(QCloseEvent *event)
 void Editor::listScenes()
 {
     QSignalBlocker guard(sceneList);
+    const int rows=qBound(1,int(scenes.patches.size()),7);
+    sceneList->setVisible(!scenes.patches.isEmpty());
+    sceneList->setMaximumHeight((rows+1)*(fontMetrics().height()+10)+5);
+    baseButton->setVisible(!scenes.patches.isEmpty());
     for (int i=0;i<scenes.patches.size();++i) {
         const auto &p=scenes.patches.at(i);
         auto it=sceneList->topLevelItem(i);
@@ -1221,6 +1361,14 @@ void Editor::describeScene()
     sceneInfo->setToolTip(scenes.unavailable.join("\n"));
 }
 
+void Editor::rememberScenes()
+{
+    auto &saved=choicesByMap[project.map.name];
+    saved.clear();
+    for (int i=0;i<scenes.patches.size();++i)
+        if (sceneList->topLevelItem(i)->checkState(0)==Qt::Checked) saved.append(scenes.patches[i].symbol);
+}
+
 void Editor::previewScenes()
 {
     QList<int> selectedPatches;
@@ -1236,7 +1384,6 @@ void Editor::previewScenes()
     for (auto op : {Canvas::Paint,Canvas::Pick,Canvas::Erase,Canvas::Fill})
         tools->button(op)->setEnabled(!previewing && !(op==Canvas::Erase && active()==-1));
     editActions();
-    layer->setEnabled(!previewing);
     atlas->setEnabled(!previewing);
     mapTitle->setText(pretty(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
     updateEvents();

@@ -12,6 +12,13 @@ public:
     void save();
     void scaleBy(int delta);
     void goToLine(int line);
+    struct Position {
+        QString variable;
+        int page=0, row=0, column=0, cursor=0, anchor=0, scrollX=0, scrollY=0;
+    };
+    enum RestoreResult { Exact, MissingFile, MissingVariable, MissingPage };
+    Position position(bool regional) const;
+    RestoreResult restore(const Position &position);
     bool search(const QString &term,bool backwards=false);
 signals:
     void follow(QString symbol);

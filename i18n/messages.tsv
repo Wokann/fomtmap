@@ -24,6 +24,8 @@ Terrain	地形	地形	Gelände
 Day	白天	昼	Tag
 Night	夜间	夜	Nacht
 Edit	编辑	編集	Ebene
+Active layer	编辑层	編集層	Aktiv
+Visible	显示层	表示層	Sichtbar
 No overlay	无叠加	表示なし	Aus
 Collision	阻挡	障害物	Kollision
 Events	事件	イベント	Ereignisse
@@ -108,3 +110,7 @@ Find	查找	検索	Suchen
 Wrap	自动换行	折り返し	Umbruch
 Line	行号	行番号	Zeile
 Text not found	未找到文本	見つかりません	Text nicht gefunden
+Missing event: %1	当前地区没有事件 %1	この地域にイベントがありません %1	Fehlendes Ereignis %1
+Missing scene: %1	当前地区没有场景 %1	この地域に場面がありません %1	Fehlende Szene %1
+Missing text: %1	当前地区没有文本变量 %1	この地域にテキストがありません %1	Fehlender Text %1
+Page %1 missing in %2. Showing the last page.	%2 没有第 %1 页，已显示该变量的最后一页。	%2 に %1 ページ目がないため最終ページを表示しています。	Seite %1 fehlt in %2. Letzte Seite angezeigt.
