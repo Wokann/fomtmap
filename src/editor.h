@@ -182,7 +182,7 @@ private:
     int brush = 0, strokeLayer = 0;
     QHash<int, int> before;
     bool painting = false, renderQueued = false;
-    struct Place { QString map; QPoint cell; QPoint offset; QString script; int page; int cursor; int scale; };
+    struct Place { QString map; QPoint cell; QPoint offset; QString script; int page; int cursor; int scale; bool fromScript; };
     QList<Place> history;
 
     void bind(QObject *object, const QString &key, const char *property = "text");
@@ -202,8 +202,8 @@ private:
     void chooseProject();
     void rescan();
     QPushButton *issues;
-    void refresh(bool newProject);
-    bool navigate(const QString &name, bool remember = true);
+    void refresh(bool newProject,bool keepScript=false);
+    bool navigate(const QString &name, bool remember = true,bool keepScript=false);
     void back();
     void updateMaps();
     void selectMap();
@@ -227,6 +227,6 @@ private:
     void apply(QPoint pos, Canvas::Tool tool);
     void finish();
     bool dirty(int channel) const;
-    bool canLeave();
-    bool save();
+    bool canLeave(bool keepScript=false);
+    bool save(bool keepScript=false);
 };

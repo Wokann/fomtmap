@@ -303,7 +303,7 @@ QWidget *Editor::toolbar()
     backButton->setShortcut(QKeySequence(Qt::ALT | Qt::Key_Left));
     connect(open,&QPushButton::clicked,this,&Editor::chooseProject);
     connect(backButton,&QPushButton::clicked,this,&Editor::back);
-    connect(saveButton,&QPushButton::clicked,this,&Editor::save);
+    connect(saveButton,&QPushButton::clicked,this,[this]{save();});
     connect(undoButton,&QPushButton::clicked,this,[this]{
         if (source->hasFocus()) source->undo();
         else if (edits.canUndo()) edits.undo();
@@ -429,7 +429,9 @@ QWidget *Editor::browser()
         auto target=links->itemData(index).toString();
         if (target.isEmpty()) return;
         if (!target.startsWith("src/")) {
-            if (navigate(target)) displayScript(links->property("symbol").toString());
+            const auto symbol=links->property("symbol").toString();
+            const bool keep=!viewedScripts.isEmpty() && viewedScripts.last()==symbol;
+            if (navigate(target,true,keep) && !keep) displayScript(symbol);
             return;
         }
         QFile file(project.root+"/"+target.section(':',0,0));
@@ -885,6 +887,13 @@ QWidget *Editor::sourcePane()
             status->setText(t("No script reference: %1").arg(name));
             return;
         }
+        const auto token=SourceEdit::mapAtReference(body,target.selectionStart());
+        if (!token.isEmpty()) {
+            const auto layout=project.layoutForMap(token);
+            const auto current=project.map.name;
+            if (!layout.isEmpty() && current!=layout+"_winter" && !current.startsWith(layout+"_upgrade_")
+                && !navigate(layout,true,true)) return;
+        }
         mary->setTextCursor(target);
         mary->setFocus();
         mary->centerCursor();
@@ -1293,22 +1302,23 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
     return true;
 }
 
-bool Editor::navigate(const QString &name, bool remember)
+bool Editor::navigate(const QString &name, bool remember,bool keepScript)
 {
     if (name==project.map.name) return true;
-    if (!canLeave()) return false;
+    keepScript=keepScript && !viewedScripts.isEmpty();
+    if (!canLeave(keepScript)) return false;
     try {
         Project next = project;
         next.load(name);
         if (remember) history.append({project.map.name,canvas->selected(),scrollPos(view),
             viewedScripts.value(viewedScripts.size()-1),
-            int(source==regional),source->textCursor().position(),canvas->scale()});
+            int(source==regional),source->textCursor().position(),canvas->scale(),keepScript});
         project = std::move(next);
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
         return false;
     }
-    refresh(false);
+    refresh(false,keepScript);
     return true;
 }
 
@@ -1316,12 +1326,13 @@ void Editor::back()
 {
     if (history.isEmpty()) return;
     const Place place = history.last();
-    if (!navigate(place.map,false)) return;
+    const bool keep=place.fromScript && !viewedScripts.isEmpty() && viewedScripts.last()==place.script;
+    if (!navigate(place.map,false,keep)) return;
     history.removeLast();
     search->clear();
     backButton->setEnabled(!history.isEmpty());
     if (!place.script.isEmpty() && project.scripts().contains(place.script)) {
-        displayScript(place.script);
+        if (!keep) displayScript(place.script);
         activateSource(place.page?regional:mary);
         source->setFocus();
         auto cursor=source->textCursor();
@@ -1333,7 +1344,7 @@ void Editor::back()
     panTo(view,place.offset);
 }
 
-void Editor::refresh(bool newProject)
+void Editor::refresh(bool newProject,bool keepScript)
 {
     if (newProject) {
         const QSignalBlocker guard(localizationBox);
@@ -1428,17 +1439,19 @@ void Editor::refresh(bool newProject)
             item->setToolTip(0,symbol+"\n"+(project.eventMaps.value(symbol)+project.eventSites.value(symbol)).join("\n"));
         }
     }
-    scripts->setCurrentIndex(-1);
-    scripts->lineEdit()->clear();
-    for (auto editor:{mary,regional}) {
-        editor->openFile({},{});
-        editor->setToolTip({});
+    if (!keepScript) {
+        scripts->setCurrentIndex(-1);
+        scripts->lineEdit()->clear();
+        for (auto editor:{mary,regional}) {
+            editor->openFile({},{});
+            editor->setToolTip({});
+        }
+        sourceBack->setEnabled(false);
+        external->setEnabled(false);
+        viewedScripts.clear();
+        activateSource(mary);
     }
-    sourceBack->setEnabled(false);
-    external->setEnabled(false);
     view->show();
-    viewedScripts.clear();
-    activateSource(mary);
     backButton->setEnabled(!history.isEmpty());
     selectMap();
     updateMaps();
@@ -1483,6 +1496,11 @@ void Editor::refresh(bool newProject)
     panTo(view,{0,0});
     panTo(sheet,sameSheet?componentScroll:QPoint());
     updateInfo({-1,-1});
+    if (keepScript) {
+        updateNpcReferences();
+        activateSource(source);
+        return;
+    }
     for (int index=0;index<events->topLevelItemCount();++index) {
         auto item=events->topLevelItem(index);
         const auto symbol=item->data(1,Qt::UserRole).toString();
@@ -2170,7 +2188,7 @@ void Editor::updateDirty()
     setWindowTitle((count?"* ":"")+project.map.name+"  ·  fomtmap");
 }
 
-bool Editor::save()
+bool Editor::save(bool keepScript)
 {
     if (painting) return false;
     const auto &m=project.map;
@@ -2190,8 +2208,10 @@ bool Editor::save()
                                   QMessageBox::Cancel)!=QMessageBox::Save) return false;
     }
     try {
-        mary->save();
-        regional->save();
+        if (!keepScript) {
+            mary->save();
+            regional->save();
+        }
         fields.save(project.root,originalFields);
         originalFields=fields;
         updateDirty();
@@ -2210,14 +2230,16 @@ bool Editor::save()
     return true;
 }
 
-bool Editor::canLeave()
+bool Editor::canLeave(bool keepScript)
 {
     if (!closeRoute()) return false;
     if (painting) return false;
     if (!saveButton->isEnabled()) return true;
+    if (keepScript && fields.source==originalFields.source && fields.header==originalFields.header &&
+        !dirty(-1) && !dirty(0) && !dirty(1) && !dirty(2)) return true;
     const auto answer=QMessageBox::question(this,t("Unsaved changes"),t("Save changes to %1?").arg(project.map.name),
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
-    return answer==QMessageBox::Discard || (answer==QMessageBox::Save && save());
+    return answer==QMessageBox::Discard || (answer==QMessageBox::Save && save(keepScript));
 }
 
 void Editor::showError(const QString &message)

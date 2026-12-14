@@ -22,6 +22,7 @@ public:
     Position position(bool regional) const;
     RestoreResult restore(const Position &position);
     bool search(const QString &term,bool backwards=false);
+    static QString mapAtReference(const QString &source,int position);
 signals:
     void follow(QString symbol);
     void followText(QString symbol);

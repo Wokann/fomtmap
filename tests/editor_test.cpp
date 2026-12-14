@@ -105,6 +105,66 @@ private slots:
         QCOMPARE(reopened.menuBar()->actions().first()->text(),QString("Arquivo"));
     }
 
+    void mapScopes()
+    {
+        auto map=[](const QString &s){return SourceEdit::mapAtReference(s,s.size());};
+        QCOMPARE(map("switch (x) { case MAP_FOREST: switch(y) { case 3: // case MAP_FARM:\n f("),QString("MAP_FOREST"));
+        QCOMPARE(map("case MAP_CHURCH: { /* case MAP_LIBRARY_1F: */ f(\"case MAP_FARM:\", "),QString("MAP_CHURCH"));
+        QCOMPARE(map("if (GetEntityMapId(ENTITY_MARY) == MAP_LIBRARY_1F) { f("),QString("MAP_LIBRARY_1F"));
+        QCOMPARE(map("ChangeMap(MAP_FARM, X(4), Y(5)); f("),QString("MAP_FARM"));
+        QVERIFY(map("switch(x) {case MAP_FARM: case MAP_CHURCH: f(").isEmpty());
+        QVERIFY(map("switch(x) {case MAP_FARM: f(); default: f(").isEmpty());
+        QVERIFY(map("switch(x) {case MAP_FARM: f();} f(").isEmpty());
+    }
+
+    void scriptMapNavigation()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,tmp.path());
+        QCoreApplication::setOrganizationName("fomtmap-test");
+        Editor ui("zh_CN");
+        ui.resize(1380,880);
+        ui.show();
+        QVERIFY(ui.openProject(qEnvironmentVariable("FOMT_SOURCE"),"jp","farm","zh-cn"));
+        auto script=ui.findChild<SourceEdit*>("source");
+        auto text=ui.findChild<SourceEdit*>("regional");
+        auto maps=ui.findChild<QTreeWidget*>("layouts");
+        const QString symbol="EventScript_1008_NPCEvent_Karen_DialogueAndGiftResponses";
+        const QString variable="gText_NPCEvent_Karen_DialogueAndGiftResponses_UnmarriedGotzHouseFirstConversation";
+        emit script->follow(symbol);
+        QVERIFY(script->toolTip().contains(symbol));
+        text->moveCursor(QTextCursor::Start);
+        QVERIFY(text->find(variable));
+        text->centerCursor();
+        QCoreApplication::processEvents();
+        const auto hit=text->cursorRect().center()-QPoint(5,0);
+        QTest::mouseDClick(text->viewport(),Qt::LeftButton,{},hit);
+        QCOMPARE(maps->currentItem()->toolTip(1),QString("gotz_house"));
+        QCOMPARE(script->textCursor().selectedText(),variable);
+        QVERIFY(text->toolTip().contains(symbol));
+        QVERIFY(script->toolTip().contains(symbol));
+        const auto shots=qEnvironmentVariable("FOMTMAP_SCREENSHOTS");
+        if (!shots.isEmpty()) QVERIFY(ui.grab().save(shots+"/karen-map.png"));
+        ui.findChild<QPushButton*>("back")->click();
+        QCOMPARE(maps->currentItem()->toolTip(1),QString("farm"));
+        script->moveCursor(QTextCursor::End);
+        script->insertPlainText("// pending");
+        text->moveCursor(QTextCursor::End);
+        text->insertPlainText("// translated");
+        const int cursor=text->textCursor().position();
+        emit script->follow("MAP_GOTZ_HOUSE");
+        QCOMPARE(maps->currentItem()->toolTip(1),QString("gotz_house"));
+        QCOMPARE(text->textCursor().position(),cursor);
+        QVERIFY(script->modified() && text->modified());
+        QVERIFY(script->document()->isUndoAvailable() && text->document()->isUndoAvailable());
+        script->undo();
+        text->undo();
+        maps->setCurrentItem(maps->topLevelItem(0));
+        QCOMPARE(maps->currentItem()->toolTip(1),QString("farm"));
+        QVERIFY(!script->toolTip().isEmpty() && !script->toolTip().contains(symbol));
+    }
+
     void localizedNames()
     {
         Project p;

@@ -274,6 +274,39 @@ void SourceEdit::mouseDoubleClickEvent(QMouseEvent *event)
     if (event->button()==Qt::LeftButton) followAt(event->pos());
 }
 
+QString SourceEdit::mapAtReference(const QString &source,int position)
+{
+    // Track lexical scopes in the live script. An inner item switch must not
+    // erase the enclosing map case. Consecutive cases share an ambiguous body.
+    static const QRegularExpression ignored(R"re(//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*")re");
+    auto body=source.left(position);
+    body.replace(ignored," ");
+    static const QRegularExpression token(
+        R"(\bcase\s+(\w+)\s*:|\bdefault\s*:|\bif\s*\(\s*(?:GetEntityMapId\s*\(\s*\w+\s*\)|GetPreservedPlayerMapId\s*\(\s*\))\s*==\s*(MAP_\w+)\s*\)\s*\{|\bChangeMap\s*\(\s*(MAP_\w+)\s*,|[{};])");
+    struct Scope { QString inherited,active; bool pending=false; };
+    QList<Scope> stack{Scope{}};
+    for (auto i=token.globalMatch(body);i.hasNext();) {
+        const auto m=i.next();
+        auto &scope=stack.last();
+        if (m.capturedStart(1)>=0 || m.captured().startsWith("default")) {
+            const auto key=m.captured(1);
+            scope.active=scope.pending?QString():key.startsWith("MAP_")?key:scope.inherited;
+            scope.pending=true;
+        } else if (m.captured()=="}") {
+            if (stack.size()==1) return {};
+            stack.removeLast();
+        } else {
+            scope.pending=false;
+            if (m.capturedStart(3)>=0) scope.active=m.captured(3);
+            else if (m.captured().endsWith('{')) {
+                const auto map=m.capturedStart(2)>=0?m.captured(2):scope.active;
+                stack.append(Scope{map,map});
+            }
+        }
+    }
+    return stack.last().active;
+}
+
 void SourceEdit::followAt(QPoint point)
 {
     auto cursor=cursorForPosition(point);

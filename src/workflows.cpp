@@ -182,7 +182,7 @@ void Editor::followSymbol(const QString &symbol)
     }
     if (symbol.startsWith("MAP_")) {
         const auto name=project.layoutForMap(symbol);
-        if (project.names.contains(name)) navigate(name);
+        if (project.names.contains(name)) navigate(name,true,true);
         else status->setText(t("Layout removed")+" "+symbol);
         return;
     }
