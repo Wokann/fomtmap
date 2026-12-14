@@ -1,4 +1,6 @@
+#include "preferences.h"
 #include "editor.h"
+#include "routeplayer.h"
 
 #include <QtWidgets>
 #include <algorithm>
@@ -10,7 +12,7 @@ QString pretty(QString name) { return name.replace('_', ' '); }
 QString shortScript(const QString &symbol) { return QString(symbol).remove("EventScript_"); }
 constexpr int NoTile = 0x3ff;
 
-class Stroke final : public QUndoCommand
+class Stroke : public QUndoCommand
 {
 public:
     Stroke(std::function<void(bool)> fn) : change(std::move(fn)) {}
@@ -19,6 +21,8 @@ public:
 private:
     std::function<void(bool)> change;
 };
+
+struct FieldStroke final : Stroke { using Stroke::Stroke; };
 
 QWidget *row(std::initializer_list<QWidget*> widgets, int spacing = 6)
 {
@@ -75,6 +79,13 @@ QLabel *Editor::label(const QString &key)
     return l;
 }
 
+Editor::~Editor()
+{
+    // Tearing down a focused editor can emit focusChanged after its toolbar is gone.
+    disconnect(qApp,&QApplication::focusChanged,this,nullptr);
+    edits.disconnect(this);
+}
+
 Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
 {
     setWindowTitle("fomtmap");
@@ -84,6 +95,19 @@ Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
     setStyleSheet(R"(
         QMainWindow, QStatusBar {background:#f6f7f3}
         QWidget {color:#203d3a}
+        QMenuBar {background:#fbfcf9; padding:1px 6px}
+        QMenuBar::item {padding:3px 10px; background:transparent}
+        QMenuBar::item:selected, QMenu::item:selected {background:#d5ede2; color:#105d49}
+        QMenuBar::item:pressed {background:#166957; color:white}
+        QMenu {background:white; border:1px solid #b9cdc5; padding:4px}
+        QMenu::item {padding:5px 28px 5px 25px; border-radius:3px}
+        QMenu::item:disabled, QMenuBar::item:disabled {color:#849c96}
+        QMenu::separator {height:1px; background:#dfe7e3; margin:4px 7px}
+        QDockWidget::title {background:#e7efeb; color:#30564f; padding:4px 6px}
+        QMainWindow::separator {background:#d6e2dc; width:4px; height:4px}
+        QMainWindow::separator:hover {background:#62a992}
+        QToolBar {background:#f6f8f6; spacing:3px; padding:3px; border-bottom:1px solid #cbdad4}
+        QToolBar::separator {width:1px; background:#bccfc8; margin:3px 5px}
         #top {background:#143e39}
         #top QLabel {color:#d3e5de}
         #top #wordmark {color:#f4f7e2}
@@ -99,21 +123,21 @@ Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
         QSplitter::handle {background:#d9e1dc}
         QPushButton, QComboBox, QLineEdit, QSpinBox {
             background:white; border:1px solid #ccd9d4; border-radius:5px;
-            padding:5px 8px; min-height:18px
+            padding:3px 6px; min-height:18px
         }
         QPushButton:hover {background:#e4f1e9; border-color:#80b4a6}
         QPushButton:checked {background:#166957; border-color:#166957; color:white}
         QPushButton:disabled, QCheckBox:disabled {color:#9badab}
         QComboBox {padding-right:18px}
         QLineEdit:focus, QComboBox:focus {border-color:#49a68d}
-        QComboBox QLineEdit {border:none; padding:0}
+        QComboBox QLineEdit, QAbstractSpinBox QLineEdit {border:none; padding:0; min-height:0}
         QTreeWidget, QPlainTextEdit, QScrollArea {background:#fff; border:1px solid #dee6e0; border-radius:4px}
-        QTreeWidget::item {padding:4px 3px}
+        QTreeWidget::item {padding:2px 3px}
         QTreeWidget::item:hover {background:#edf4ed}
         QTreeWidget::item:selected {background:#d5ede2; color:#105d49}
         QHeaderView::section {border:0; background:#edf2ee; padding:5px; color:#536e69}
         QTabWidget::pane {border:0}
-        QTabBar::tab {padding:8px 12px; color:#67817c; border-bottom:2px solid #dfe7e3}
+        QTabBar::tab {padding:4px 10px; color:#67817c; border-bottom:2px solid #dfe7e3}
         QTabBar::tab:selected {color:#116d58; border-bottom:2px solid #116d58}
         QStatusBar::item {border:0}
         QToolTip {background:#173c39; color:white; padding:5px; border:0}
@@ -123,33 +147,131 @@ Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
     root->setContentsMargins(0,0,0,0);
     root->setSpacing(0);
     root->addWidget(toolbar());
-    auto splitter = new QSplitter;
-    splitter->setChildrenCollapsible(false);
-    splitter->setHandleWidth(3);
-    splitter->addWidget(browser());
-    splitter->addWidget(middle());
-    splitter->addWidget(inspector());
-    splitter->setStretchFactor(1,1);
-    splitter->setSizes({222, 760, 335});
-    root->addWidget(workspace = splitter, 1);
+    buildWorkspace();
+    pages=new QTabWidget;
+    pages->setObjectName("workPages");
+    pages->addTab(workViews,"");
+    routePage=new QWidget;
+    routePage->setObjectName("routePage");
+    (new QVBoxLayout(routePage))->setContentsMargins(0,0,0,0);
+    pages->addTab(routePage,"");
+    pages->setTabEnabled(1,false);
+    pages->tabBar()->hide();
+    translations.append([this]{
+        pages->setTabText(0,t("Map"));
+        pages->setTabText(1,t("Edit route"));
+    });
+    root->addWidget(pages,1);
+    connect(pages,&QTabWidget::currentChanged,this,[this](int index){
+        if (index==1) {
+            setScriptExpanded(false);
+            mainPlayer->pause();
+            if (!routePage->layout()->count()) editRoute();
+        } else if (auto play=routePage->findChild<RoutePlayer*>()) {
+            play->pause();
+        }
+        const bool onMap=pages->currentIndex()==0;
+        findChild<QWidget*>("top")->setVisible(onMap);
+        statusBar()->setVisible(onMap);
+        suspendFloats(!onMap);
+    });
     setCentralWidget(main);
     statusBar()->addWidget(status = label(""),1);
     statusBar()->addPermanentWidget(changed = label(""));
     changed->setObjectName("changed");
-    workspace->setEnabled(false);
+    pages->hide();
+    auto blank=new QWidget;
+    blank->setObjectName("emptyProject");
+    auto welcome=new QVBoxLayout(blank);
+    welcome->addStretch();
+    auto start=button("Open project","openBlank");
+    welcome->addWidget(start,0,Qt::AlignCenter);
+    welcome->addStretch();
+    root->addWidget(blank,1);
+    connect(start,&QPushButton::clicked,this,&Editor::chooseProject);
+    findChild<QPushButton*>("reload")->setEnabled(false);
+    connect(mary,&QPlainTextEdit::textChanged,this,&Editor::updateNpcReferences);
+    connect(canvas,&Canvas::actorClicked,this,[this](int row){
+        const auto &people=canvas->visibleActors();
+        auto hit=std::find_if(people.cbegin(),people.cend(),[row](const auto &person){return person.row==row;});
+        if (hit==people.cend()) return;
+        QMenu menu(this);
+        for (const auto &person:people) {
+            if (person.position!=hit->position) continue;
+            auto item=routes->topLevelItem(person.row);
+            if (item) menu.addAction(item->icon(0),item->text(0))->setData(person.row);
+        }
+        if (menu.actions().size()>1) {
+            const bool running=mainPlayer->playing();
+            if (running) mainPlayer->pause();
+            auto choice=menu.exec(QCursor::pos());
+            if (running) mainPlayer->playNow();
+            if (!choice) return;
+            row=choice->data().toInt();
+        }
+        auto catalog=findChild<QTabWidget*>("catalog");
+        catalog->setCurrentIndex(2);
+        if (auto item=routes->topLevelItem(row); item && item->isHidden()) {
+            search->clear();
+            if (item->isHidden()) {
+                auto filter=catalog->findChild<QCheckBox*>("filterTime");
+                QSignalBlocker guard(filter);
+                filter->setChecked(false);
+                routes->setProperty("minute",-1);
+                updateMaps();
+            }
+        }
+        showNpc(row);
+    });
     for (auto b : {backButton, saveButton, undoButton, redoButton}) b->setEnabled(false);
     connect(&edits, &QUndoStack::canUndoChanged,this,&Editor::editActions);
     connect(&edits, &QUndoStack::canRedoChanged,this,&Editor::editActions);
-    connect(source,&QPlainTextEdit::undoAvailable,this,&Editor::editActions);
-    connect(source,&QPlainTextEdit::redoAvailable,this,&Editor::editActions);
-    connect(qApp,&QApplication::focusChanged,this,&Editor::editActions);
-    connect(source->document(),&QTextDocument::modificationChanged,this,&Editor::updateDirty);
-    QString lang = language.isEmpty() ? QSettings().value("language", "zh_CN").toString() : language;
-    languageBox->setCurrentIndex(qMax(0,languageBox->findData(lang)));
+    connect(&edits, &QUndoStack::indexChanged,this,&Editor::editActions);
+    for (auto editor:{mary,regional}) {
+        connect(editor,&QPlainTextEdit::undoAvailable,this,&Editor::editActions);
+        connect(editor,&QPlainTextEdit::redoAvailable,this,&Editor::editActions);
+        connect(editor->document(),&QTextDocument::modificationChanged,this,&Editor::updateDirty);
+    }
+    connect(qApp,&QApplication::focusChanged,this,[this](QWidget*,QWidget *current){
+        if (current==mary || current==regional) activateSource(static_cast<SourceEdit*>(current));
+        editActions();
+    });
+    connect(showItems,&QCheckBox::toggled,this,&Editor::updateFieldItems);
+    connectFieldTools();
+    connect(canvas,&Canvas::fieldClicked,this,[this](QPoint pixel){
+        QList<int> rows;
+        QMenu menu(this);
+        for (const auto &marker:canvas->fieldMarkers()) if (marker.hit(pixel)) {
+            rows<<marker.row;
+            menu.addAction(fieldList->topLevelItem(marker.row)->text(0))->setData(marker.row);
+        }
+        if (rows.isEmpty()) return;
+        int row=rows.first();
+        if (rows.size()>1) {
+            auto selected=menu.exec(QCursor::pos());
+            if (!selected) return;
+            row=selected->data().toInt();
+        }
+        findChild<QTabWidget*>("catalog")->setCurrentIndex(3);
+        fieldList->setCurrentItem(fieldList->topLevelItem(row));
+        inspect({pixel.x()/8,pixel.y()/8},false);
+    });
+    connect(canvas,&Canvas::fieldActivated,this,[this](QPoint pixel){
+        for (const auto &marker:canvas->fieldMarkers()) if (marker.hit(pixel)) {
+            fieldList->setCurrentItem(fieldList->topLevelItem(marker.row));
+            openFieldScript();
+            return;
+        }
+    });
+    setupMenus();
+    QString lang = language.isEmpty() ? editorSettings().value("language", "zh_CN").toString() : language;
+    const int index=languageBox->findData(Language::normalize(lang));
+    languageBox->setCurrentIndex(index<0?languageBox->findData("en"):index);
     translate();
+    setupPreferences();
     connect(languageBox,&QComboBox::currentIndexChanged,this,[this]{
         translate();
-        QSettings().setValue("language", t.code());
+        editorSettings().setValue("language", t.code());
     });
 }
 
@@ -158,7 +280,8 @@ QWidget *Editor::toolbar()
     auto top = new QWidget;
     top->setObjectName("top");
     auto line = new QHBoxLayout(top);
-    line->setContentsMargins(14,9,14,9);
+    line->setContentsMargins(9,5,9,5);
+    line->setSpacing(4);
     auto brand = new QLabel("fomtmap");
     brand->setObjectName("wordmark");
     line->addWidget(brand);
@@ -182,33 +305,62 @@ QWidget *Editor::toolbar()
     connect(backButton,&QPushButton::clicked,this,&Editor::back);
     connect(saveButton,&QPushButton::clicked,this,&Editor::save);
     connect(undoButton,&QPushButton::clicked,this,[this]{
-        if (source->hasFocus()) source->undo(); else if (!previewing) edits.undo();
+        if (source->hasFocus()) source->undo();
+        else if (edits.canUndo()) edits.undo();
+        else restoreExtension(false);
     });
     connect(redoButton,&QPushButton::clicked,this,[this]{
-        if (source->hasFocus()) source->redo(); else if (!previewing) edits.redo();
+        if (source->hasFocus()) source->redo();
+        else if (edits.canRedo()) edits.redo();
+        else restoreExtension(true);
     });
-    line->addStretch();
+    line->addSpacing(12);
+    mapTitle=label("");
+    mapTitle->setObjectName("title");
+    mapTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    sizeInfo=label("");
+    line->addWidget(mapTitle,1);
+    line->addWidget(sizeInfo);
+    line->addSpacing(18);
     regionBox = new QComboBox;
     regionBox->setObjectName("region");
     regionBox->addItems({"JP","US","EU","DE"});
     line->addWidget(label("Game region"));
     line->addWidget(regionBox);
     line->addSpacing(8);
+    localizationBox=new QComboBox;
+    localizationBox->setObjectName("localization");
+    localizationBox->addItem(t("Follow region"),QString());
+    localizationBox->setEnabled(false);
+    localizationBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    localizationBox->setMinimumContentsLength(10);
+    line->addWidget(label("Game text"));
+    line->addWidget(localizationBox);
+    line->addSpacing(8);
+    connect(localizationBox,&QComboBox::currentIndexChanged,this,[this]{
+        if (project.root.isEmpty()) return;
+        const auto target=localizationBox->currentData().toString();
+        QSignalBlocker guard(localizationBox);
+        localizationBox->setCurrentIndex(localizationBox->findData(project.localization));
+        switchRegion(project.region,target);
+    });
     languageBox = new QComboBox;
     languageBox->setObjectName("language");
-    languageBox->addItem("简体中文","zh_CN");
-    languageBox->addItem("English","en");
-    languageBox->addItem("日本語","ja");
-    languageBox->addItem("Deutsch","de");
+    for (const auto &code:t.codes()) languageBox->addItem(t.name(code),code);
+    languageBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    languageBox->setMinimumContentsLength(9);
     line->addWidget(label("Interface"));
     line->addWidget(languageBox);
     connect(regionBox,&QComboBox::currentTextChanged,this,[this](const QString &value){
-        if (project.root.isEmpty()) return;
+        if (project.root.isEmpty()) {
+            editorSettings().setValue("region",value.toLower());
+            return;
+        }
         const auto target=value.toLower();
         QSignalBlocker guard(regionBox);
         // A pending save belongs to the old region, including its visible label.
         regionBox->setCurrentText(project.region.toUpper());
-        switchRegion(target);
+        switchRegion(target,project.localization);
     });
     return top;
 }
@@ -219,9 +371,10 @@ QWidget *Editor::browser()
     left->setObjectName("left");
     left->setMinimumWidth(165);
     auto panel = new QVBoxLayout(left);
-    auto head = label("Layouts");
-    head->setObjectName("caption");
-    panel->addWidget(head);
+    panel->setContentsMargins(5,5,5,5);
+    panel->setSpacing(4);
+    auto catalog=new QTabWidget;
+    catalog->setObjectName("catalog");
     search = new QLineEdit;
     search->setObjectName("filter");
     bind(search,"Find by name or ID","placeholderText");
@@ -235,7 +388,149 @@ QWidget *Editor::browser()
     maps->setColumnWidth(0,35);
     maps->setUniformRowHeights(true);
     maps->setTextElideMode(Qt::ElideRight);
-    panel->addWidget(maps,1);
+    allEvents=new QTreeWidget;
+    allEvents->setObjectName("allEvents");
+    allEvents->setHeaderHidden(true);
+    allEvents->setRootIsDecorated(false);
+    allEvents->setUniformRowHeights(true);
+    auto mapPanel=new QWidget;
+    auto mapBox=new QVBoxLayout(mapPanel);
+    mapBox->setContentsMargins(0,0,0,0);
+    mapBox->addWidget(maps,1);
+    auto duplicate=button("Duplicate layout","duplicateLayout");
+    auto drop=button("","removeLayout");
+    drop->setText("−");
+    bind(drop,"Remove layout","toolTip");
+    auto extend=button("Expand map","extendLayout");
+    mapBox->addWidget(row({duplicate,extend,drop},3));
+    connect(extend,&QPushButton::clicked,this,&Editor::extendLayout);
+    connect(duplicate,&QPushButton::clicked,this,[this]{manageLayout(false);});
+    connect(drop,&QPushButton::clicked,this,[this]{manageLayout(true);});
+    catalog->addTab(mapPanel,"");
+    auto eventPanel=new QWidget;
+    auto eventBox=new QVBoxLayout(eventPanel);
+    eventBox->setContentsMargins(0,0,0,0);
+    eventBox->addWidget(allEvents,1);
+    auto links=new QComboBox;
+    links->setObjectName("eventLinks");
+    links->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    eventBox->addWidget(links);
+    auto create=button("New event","newEvent");
+    auto unlink=button("Unbind","unbindEvent");
+    auto erase=button("","removeEvent");
+    erase->setText("−");
+    bind(erase,"Delete event","toolTip");
+    eventBox->addWidget(row({create,unlink,erase}));
+    connect(create,&QPushButton::clicked,this,[this]{createEvent();});
+    connect(unlink,&QPushButton::clicked,this,[this]{unbindEvent(true);});
+    connect(erase,&QPushButton::clicked,this,&Editor::removeEvent);
+    catalog->addTab(eventPanel,"");
+    connect(links,&QComboBox::activated,this,[this,links](int index){
+        auto target=links->itemData(index).toString();
+        if (target.isEmpty()) return;
+        if (!target.startsWith("src/")) {
+            if (navigate(target)) displayScript(links->property("symbol").toString());
+            return;
+        }
+        QFile file(project.root+"/"+target.section(':',0,0));
+        if (!file.open(QIODevice::ReadOnly)) { showError(file.errorString()); return; }
+        QDialog dialog(this);
+        dialog.setWindowTitle(target);
+        dialog.resize(900,520);
+        auto code=new QPlainTextEdit(&dialog);
+        code->setReadOnly(true);
+        code->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+        code->setPlainText(QString::fromUtf8(file.readAll()));
+        auto cursor=QTextCursor(code->document()->findBlockByNumber(target.section(':',1).toInt()-1));
+        cursor.select(QTextCursor::BlockUnderCursor);
+        code->setTextCursor(cursor);
+        (new QVBoxLayout(&dialog))->addWidget(code);
+        QTimer::singleShot(0,code,&QPlainTextEdit::centerCursor);
+        dialog.exec();
+    });
+    routes=new QTreeWidget;
+    routes->setObjectName("routes");
+    routes->setRootIsDecorated(false);
+    routes->setIconSize({24,32});
+    routes->setHeaderHidden(true);
+    auto npcPanel=new QWidget;
+    auto npcBox=new QVBoxLayout(npcPanel);
+    npcBox->setContentsMargins(0,0,0,0);
+    auto scope=new QButtonGroup(npcPanel);
+    allSchedules=button("All NPCs","allSchedules");
+    todaySchedules=button("Day schedule","todaySchedules");
+    for (auto option:{allSchedules,todaySchedules}) {
+        scope->addButton(option);
+        option->setCheckable(true);
+    }
+    allSchedules->setChecked(true);
+    bind(allSchedules,"Clear NPC filters","toolTip");
+    connect(allSchedules,&QPushButton::clicked,this,[this]{
+        resetNpcFilters();
+        updateMaps();
+    });
+    connect(todaySchedules,&QPushButton::clicked,this,[this]{
+        routes->setCurrentItem(nullptr);
+        groupFrame=-1;
+        updateMaps();
+    });
+    npcBox->addWidget(row({allSchedules,todaySchedules},3));
+    auto filterTime=new QCheckBox;
+    filterTime->setObjectName("filterTime");
+    bind(filterTime,"Time");
+    auto clock=new QTimeEdit(QTime(10,0));
+    clock->setDisplayFormat("HH:mm");
+    npcBox->addWidget(row({filterTime,clock}));
+    npcBox->addWidget(routes,1);
+    auto routeEditor=button("Edit route","editRoute");
+    routeEditor->setEnabled(false);
+    npcBox->addWidget(routeEditor);
+    connect(routeEditor,&QPushButton::clicked,this,&Editor::editRoute);
+    connect(routes,&QTreeWidget::currentItemChanged,this,[this,routeEditor](QTreeWidgetItem *item){
+        pages->setTabEnabled(1,routePage->layout()->count() || (item && !item->isHidden()));
+        routeEditor->setEnabled(item && !item->isHidden());
+    });
+    npcReferences=new QComboBox;
+    npcReferences->setObjectName("npcReferences");
+    npcReferences->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    npcReferences->setEnabled(false);
+    npcBox->addWidget(npcReferences);
+    connect(npcReferences,&QComboBox::activated,this,[this](int index){
+        if (index<=0) return;
+        locateNpcReference(index);
+    });
+    auto filter=[this,clock,filterTime]{
+        groupFrame=-1;
+        QSignalBlocker guard(groupStart);
+        if (filterTime->isChecked()) groupStart->setTime(clock->time());
+        routes->setProperty("minute",filterTime->isChecked()?
+            (QTime(6,0).secsTo(clock->time())/60+1440)%1440:-1);
+        routes->setCurrentItem(nullptr);
+        updateMaps();
+    };
+    connect(clock,&QTimeEdit::timeChanged,this,filter);
+    connect(filterTime,&QCheckBox::toggled,this,filter);
+    routes->setProperty("minute",-1);
+    catalog->addTab(npcPanel,"NPC");
+    catalog->addTab(fieldPanel(),"");
+    catalog->setStyleSheet("QTabBar::tab {padding:5px 5px}");
+    translations.append([this,catalog]{
+        catalog->setTabText(0,t("Layouts"));
+        catalog->setTabText(1,t("Events"));
+        catalog->setTabText(3,t("Items"));
+    });
+    connect(catalog,&QTabWidget::currentChanged,this,[this](int index){
+        search->clear();
+        if (index==3) showItems->setChecked(true);
+        if (index!=2 && routes->currentItem()) returnToGroup();
+    });
+    connect(routes,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem *item){
+        showNpc(routes->indexOfTopLevelItem(item));
+    });
+    connect(allEvents,&QTreeWidget::itemClicked,this,[this](QTreeWidgetItem *item){
+        openEvent(item->data(0,Qt::UserRole).toString());
+    });
+    panel->addWidget(catalog,1);
     // Keep scene selection available while browsing tiles, scripts and events.
     auto sceneFrame = new QWidget;
     sceneFrame->setObjectName("sceneFrame");
@@ -244,7 +539,15 @@ QWidget *Editor::browser()
     auto sceneCaption=label("Scenes");
     sceneCaption->setObjectName("caption");
     baseButton=button("Return to base","base");
-    sceneBox->addWidget(row({sceneCaption,nullptr,baseButton}));
+    auto add=button("+","addScene");
+    add->setFixedWidth(26);
+    bind(add,"Local scene","toolTip");
+    connect(add,&QPushButton::clicked,this,&Editor::addScene);
+    auto remove=button("−","removeScene");
+    remove->setFixedWidth(26);
+    bind(remove,"Remove local scene","toolTip");
+    connect(remove,&QPushButton::clicked,this,&Editor::removeScene);
+    sceneBox->addWidget(row({sceneCaption,add,remove,nullptr,baseButton}));
     sceneList=new QTreeWidget;
     sceneList->setObjectName("scenes");
     sceneList->setColumnCount(2);
@@ -278,6 +581,13 @@ QWidget *Editor::browser()
         if (!navigate(name)) selectMap();
     });
     connect(search,&QLineEdit::returnPressed,this,[this]{
+        if (maps->isHidden() || !maps->isVisible()) {
+            for (int index=0;index<allEvents->topLevelItemCount() && allEvents->isVisible();++index) {
+                auto item=allEvents->topLevelItem(index);
+                if (!item->isHidden()) { openEvent(item->data(0,Qt::UserRole).toString()); break; }
+            }
+            return;
+        }
         for (int i=0; i<maps->topLevelItemCount(); ++i) {
             auto item = maps->topLevelItem(i);
             if (!item->isHidden()) { maps->setCurrentItem(item); break; }
@@ -292,11 +602,8 @@ QWidget *Editor::middle()
     mid->setObjectName("middle");
     mid->setMinimumWidth(424);
     auto box = new QVBoxLayout(mid);
-    box->setContentsMargins(10,8,10,6);
-    mapTitle = label("");
-    mapTitle->setObjectName("title");
-    mapTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
-    sizeInfo = label("");
+    box->setContentsMargins(4,4,4,4);
+    box->setSpacing(4);
     auto minus = button(""); minus->setText("−");
     auto plus = button(""); plus->setText("+");
     zoomText = button("");
@@ -305,10 +612,10 @@ QWidget *Editor::middle()
     plus->setFixedWidth(32);
     zoomText->setFixedWidth(64);
     bind(zoomText,"Fit to view","toolTip");
-    box->addWidget(row({mapTitle,sizeInfo,minus,zoomText,plus}));
+    calendarRow=row({calendarControls(),minus,zoomText,plus},3);
+    box->addWidget(calendarRow);
     tools = new QButtonGroup(this);
-    auto toolRow = new QHBoxLayout;
-    toolRow->setSpacing(3);
+    auto toolRow=drawBar;
     const QStringList names{"Inspect","Paint","Pick","Erase","Fill","Pan"};
     for (int i=0; i<names.size(); ++i) {
         auto b = button(names[i],names[i].toLower());
@@ -317,13 +624,11 @@ QWidget *Editor::middle()
         toolRow->addWidget(b);
     }
     tools->button(Canvas::Inspect)->setChecked(true);
-    toolRow->addStretch();
     auto grid = new QCheckBox;
+    grid->setObjectName("grid");
+    grid->setChecked(true);
     bind(grid,"Grid");
-    toolRow->addWidget(grid);
-    box->addLayout(toolRow);
-    auto modes=new QHBoxLayout;
-    modes->setSpacing(3);
+    auto modes=overlayBar;
     overlay=new QButtonGroup(this);
     overlay->setObjectName("overlay");
     const QStringList overlays{"No overlay","Collision","Events","Water","All"};
@@ -333,25 +638,101 @@ QWidget *Editor::middle()
         overlay->addButton(mode,i);
         modes->addWidget(mode);
     }
-    modes->addStretch();
+    modes=displayBar;
+    showItems=new QCheckBox;
+    showItems->setObjectName("showItems");
+    showItems->setChecked(true);
+    bind(showItems,"Field items");
+    modes->addWidget(showItems);
+    itemOverlay=new QButtonGroup(this);
+    itemOverlay->setObjectName("itemOverlay");
+    const QStringList itemModes{"Image only","Collision","Use"};
+    for (int i=0;i<itemModes.size();++i) {
+        auto mode=button(itemModes[i],"itemOverlay"+number(i));
+        mode->setCheckable(true);
+        itemOverlay->addButton(mode,i);
+        modes->addWidget(mode);
+        connect(showItems,&QCheckBox::toggled,mode,&QPushButton::setEnabled);
+    }
+    itemOverlay->button(0)->setChecked(true);
+    connect(itemOverlay,&QButtonGroup::idToggled,this,[this](int id,bool on){
+        if (on) canvas->setFieldMode(id);
+    });
+    modes->addSeparator();
+    modes->addWidget(grid);
+    showNpcs=new QCheckBox("NPC");
+    showNpcs->setObjectName("showNpcs");
+    showNpcs->setChecked(true);
+    bind(showNpcs,"Possible route","toolTip");
+    modes->addWidget(showNpcs);
+    showRoutes=new QCheckBox;
+    showRoutes->setObjectName("showRoutes");
+    bind(showRoutes,"NPC paths");
+    modes->addWidget(showRoutes);
+    mainPlayer=new RoutePlayer(t,"walkMain");
+    mainPlayer->setObjectName("mapPlayer");
+    mainPlayer->hide();
+    translations.append([this]{mainPlayer->translate();});
+    connect(showRoutes,&QCheckBox::toggled,this,[this]{
+        if (mainPlayer->hasPosition()) {
+            if (groupFrame<0) renderOverview();
+            mainPlayer->seekTo(mainPlayer->frame());
+        }
+        else updateNpcs();
+    });
+    connect(showNpcs,&QCheckBox::toggled,this,&Editor::updateNpcs);
     overlay->button(0)->setChecked(true);
-    box->addLayout(modes);
-    center = new QSplitter(Qt::Vertical);
-    center->setChildrenCollapsible(false);
+    playbackRow=new QWidget;
+    auto transport=new QHBoxLayout(playbackRow);
+    transport->setContentsMargins(0,0,0,0);
+    allNpcs=button("Clear selection","allNpcs");
+    allNpcs->hide();
+    connect(allNpcs,&QPushButton::clicked,this,&Editor::returnToGroup);
+    transport->addWidget(allNpcs);
+    groupStart=new QTimeEdit(QTime(6,0));
+    groupStart->setObjectName("groupStart");
+    groupStart->setDisplayFormat("HH:mm");
+    groupStart->setKeyboardTracking(false);
+    bind(groupStart,"Start time","toolTip");
+    groupSpan=new QComboBox;
+    groupSpan->setObjectName("groupSpan");
+    for (int length:{10,30,60,180,1440}) groupSpan->addItem("",length);
+    groupSpan->setCurrentIndex(2);
+    translations.append([this]{
+        for (int i=0;i<groupSpan->count();++i) {
+            const int n=groupSpan->itemData(i).toInt();
+            groupSpan->setItemText(i,n>=60?t("%1 h").arg(n/60):t("%1 min").arg(n));
+        }
+    });
+    bind(groupSpan,"Game time range","toolTip");
+    auto focus=button("Locate","locateGroup");
+    connect(focus,&QPushButton::clicked,this,&Editor::focusGroup);
+    groupRange=row({label("Group"),groupStart,groupSpan,focus});
+    groupRange->hide();
+    transport->addWidget(groupRange);
+    transport->addWidget(mainPlayer,1);
+    box->addWidget(playbackRow);
+    auto changeRange=[this]{
+        groupFrame=-1;
+        updateNpcs();
+        if (!mainPlayer->isHidden()) mainPlayer->seekTo(0);
+    };
+    connect(groupStart,&QTimeEdit::timeChanged,this,changeRange);
+    connect(groupSpan,&QComboBox::currentIndexChanged,this,changeRange);
     view = new QScrollArea;
     view->setObjectName("canvasView");
     view->setAlignment(Qt::AlignCenter);
     canvas = new Canvas;
     canvas->setObjectName("canvas");
     view->setWidget(canvas);
-    center->addWidget(view);
-    center->addWidget(sourcePanel = sourcePane());
-    center->setStretchFactor(0,1);
-    center->setSizes({470,220});
-    sourcePanel->hide();
-    box->addWidget(center,1);
+    box->addWidget(view,1);
+    sourcePanel=sourcePane();
     connect(grid,&QCheckBox::toggled,canvas,&Canvas::setGrid);
-    connect(tools,&QButtonGroup::idClicked,this,[this](int id){canvas->setTool(Canvas::Tool(id));});
+    canvas->setGrid(grid->isChecked());
+    connect(tools,&QButtonGroup::idClicked,this,[this](int id){
+        preferredTool=id;
+        canvas->setTool(Canvas::Tool(id));
+    });
     connect(plus,&QPushButton::clicked,this,[this]{zoom(canvas->scale()+1);});
     connect(minus,&QPushButton::clicked,this,[this]{zoom(canvas->scale()-1);});
     connect(zoomText,&QPushButton::clicked,this,[this]{zoom(0);});
@@ -369,22 +750,46 @@ QWidget *Editor::sourcePane()
     auto pane = new QWidget;
     pane->setObjectName("sourcePanel");
     auto box = new QVBoxLayout(pane);
-    box->setContentsMargins(0,4,0,0);
-    sourceTabs = new QTabBar;
-    sourceTabs->setObjectName("sourceTabs");
-    sourceTabs->addTab("Mary");
-    sourceTabs->addTab("");
-    translations.append([this]{sourceTabs->setTabText(1,t("Game text"));});
+    box->setContentsMargins(4,3,4,3);
+    box->setSpacing(3);
+    sourceTitle=label("");
+    sourceTitle->setObjectName("sourceTitle");
+    sourceTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+    sourceTitle->setTextInteractionFlags(Qt::TextSelectableByMouse);
     external = button("Open externally","external");
     sourceBack = button("Back","sourceBack");
     sourceBack->setEnabled(false);
-    auto close = button(""); close->setText("×");
-    auto expand = button(""); expand->setText("↕"); bind(expand,"Expand editor","toolTip");
-    box->addWidget(row({sourceTabs,nullptr,sourceBack,external,expand,close}));
-    source = new SourceEdit;
+    auto close = button(""); close->setText("×"); bind(close,"Hide panel","toolTip");
+    auto undock=button(""); undock->setText("◱"); bind(undock,"Float or dock","toolTip");
+    auto expand = expandScript = button("","expandScript");
+    expand->setCheckable(true);
+    expand->setText("↕");
+    bind(expand,"Expand editor","toolTip");
+    auto titleBar=scriptHeader=new QWidget;
+    auto heading=new QHBoxLayout(titleBar);
+    heading->setContentsMargins(6,2,3,2);
+    heading->setSpacing(3);
+    titleBar->setObjectName("scriptHeader");
+    titleBar->setStyleSheet("#scriptHeader {background:#e7efeb}");
+    scriptDock->setTitleBarWidget(titleBar);
+    sourceTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
+    heading->addWidget(sourceTitle,1);
+    for (auto control:{sourceBack,external,expand,undock,close}) heading->addWidget(control);
+    connect(undock,&QPushButton::clicked,this,[this]{
+        const bool floating=expandScript->isChecked() || !scriptDock->isFloating();
+        setScriptExpanded(false);
+        scriptDock->setFloating(floating);
+        scriptDock->show();
+        scriptDock->raise();
+    });
+    source = mary = new SourceEdit;
+    regional = new SourceEdit;
+    regional->setObjectName("regional");
+    regional->setTextTable(true);
+    regional->setMinimumHeight(92);
     source->setObjectName("source");
     source->setMinimumHeight(92);
-    bind(source,"Ctrl+click a symbol to follow it. Ctrl+F finds text. Ctrl+G jumps to a line.","toolTip");
+
     auto smaller=button(""); smaller->setText("−");
     auto larger=button(""); larger->setText("+");
     auto reset=button(""); reset->setText("100%");
@@ -406,68 +811,103 @@ QWidget *Editor::sourcePane()
     bind(line,"Line","toolTip");
     auto tools=row({smaller,reset,larger,wrap,find,prev,next,line},3);
     box->addWidget(tools);
-    box->addWidget(source);
+    auto split=new QSplitter;
+    split->setObjectName("scriptSplit");
+    split->setChildrenCollapsible(false);
+    split->addWidget(mary);
+    split->addWidget(regional);
+    split->setSizes({400,400});
+    box->addWidget(split,1);
     connect(smaller,&QPushButton::clicked,this,[this]{source->scaleBy(-1);});
     connect(larger,&QPushButton::clicked,this,[this]{source->scaleBy(1);});
     connect(reset,&QPushButton::clicked,this,[this]{source->scaleBy(0);});
     connect(wrap,&QCheckBox::toggled,this,[this](bool on){
-        source->setLineWrapMode(on?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);
+        for (auto editor:{mary,regional}) editor->setLineWrapMode(on?QPlainTextEdit::WidgetWidth:QPlainTextEdit::NoWrap);
     });
-    connect(expand,&QPushButton::clicked,this,[this]{view->setVisible(view->isHidden());});
-    connect(source,&SourceEdit::findRequested,this,[this,find]{
-        if (source->textCursor().hasSelection()) find->setText(source->textCursor().selectedText());
-        find->setFocus();
-        find->selectAll();
-    });
+    connect(expand,&QPushButton::clicked,this,&Editor::setScriptExpanded);
+    for (auto editor:{mary,regional}) {
+        connect(editor,&SourceEdit::findRequested,this,[this,find]{
+            if (source->textCursor().hasSelection()) find->setText(source->textCursor().selectedText());
+            find->setFocus();
+            find->selectAll();
+        });
+    }
     auto search=[this,find](bool reverse){
         if (source->search(find->text(),reverse)) source->setFocus();
         else status->setText(t("Text not found"));
     };
-    connect(source,&SourceEdit::nextRequested,this,search);
+    for (auto editor:{mary,regional}) connect(editor,&SourceEdit::nextRequested,this,search);
     connect(find,&QLineEdit::returnPressed,this,[search]{search(false);});
     connect(next,&QPushButton::clicked,this,[search]{search(false);});
     connect(prev,&QPushButton::clicked,this,[search]{search(true);});
-    connect(source,&SourceEdit::lineRequested,this,[line]{line->setFocus();line->selectAll();});
-    connect(source,&QPlainTextEdit::blockCountChanged,line,&QSpinBox::setMaximum);
-    connect(source,&QPlainTextEdit::cursorPositionChanged,this,[this,line]{
+    auto syncLine=[this,line]{
         QSignalBlocker guard(line);
+        line->setMaximum(source->blockCount());
         line->setValue(source->textCursor().blockNumber()+1);
-    });
+    };
+    for (auto editor:{mary,regional}) {
+        connect(editor,&SourceEdit::lineRequested,this,[line]{line->setFocus();line->selectAll();});
+        connect(editor,&QPlainTextEdit::cursorPositionChanged,this,syncLine);
+        connect(editor,&QPlainTextEdit::blockCountChanged,this,syncLine);
+    }
     connect(line,&QSpinBox::valueChanged,this,[this,line](int n){if (line->hasFocus()) source->goToLine(n);});
-    connect(sourceTabs,&QTabBar::currentChanged,this,[this]{
-        if (leaveSource()) readSource();
-        else { QSignalBlocker guard(sourceTabs); sourceTabs->setCurrentIndex(loadedTab); }
-    });
-    connect(close,&QPushButton::clicked,this,[this,pane]{
-        if (!leaveSource()) return;
-        pane->hide();
-        view->show();
+    connect(close,&QPushButton::clicked,this,[this]{
+        setScriptExpanded(false);
+        scriptDock->hide();
     });
     connect(external,&QPushButton::clicked,this,[this]{
-        if (!sourcePath.isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(sourcePath));
+        if (!source->toolTip().isEmpty()) QDesktopServices::openUrl(QUrl::fromLocalFile(source->toolTip()));
     });
     connect(sourceBack,&QPushButton::clicked,this,[this]{
         if (viewedScripts.size()<2 || !leaveSource()) return;
         viewedScripts.removeLast();
         displayScript(viewedScripts.last(),false);
     });
-    connect(source,&SourceEdit::follow,this,[this](const QString &symbol){
-        if (project.scripts().contains(symbol) &&
-            (viewedScripts.isEmpty() || symbol!=viewedScripts.last())) displayScript(symbol);
+    connect(mary,&SourceEdit::follow,this,&Editor::followSymbol);
+    connect(regional,&SourceEdit::followText,this,[this](const QString &name){
+        // Use the live buffer. Skip comments, quoted strings and partial identifiers.
+        static const QRegularExpression tokens(
+            R"re(//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|(\b\w+\b))re");
+        const auto body=mary->toPlainText();
+        auto refs=tokens.globalMatch(body);
+        QTextCursor target;
+        const int start=mary->textCursor().selectionEnd();
+        while (refs.hasNext()) {
+            const auto match=refs.next();
+            if (match.capturedView(1)!=name) continue;
+            if (!target.isNull() && match.capturedStart()<start) continue;
+            target=QTextCursor(mary->document());
+            target.setPosition(int(match.capturedStart()));
+            target.setPosition(int(match.capturedEnd()),QTextCursor::KeepAnchor);
+            if (match.capturedStart()>=start) break;
+        }
+        if (target.isNull()) {
+            status->setText(t("No script reference: %1").arg(name));
+            return;
+        }
+        mary->setTextCursor(target);
+        mary->setFocus();
+        mary->centerCursor();
+        QTextEdit::ExtraSelection focus;
+        focus.cursor=target;
+        focus.format.setBackground(QColor("#ffdf7a"));
+        mary->setExtraSelections({focus});
     });
     return pane;
 }
 
 bool Editor::leaveSource()
 {
-    if (!source->modified()) return true;
+    if (!mary->modified() && !regional->modified()) return true;
     auto reply=QMessageBox::question(this,t("Unsaved changes"),
-        t("Save changes to %1?").arg(QFileInfo(sourcePath).fileName()),
+        t("Save changes to %1?").arg("FoMTScript + "+t("Game text")),
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
     if (reply==QMessageBox::Cancel) return false;
     try {
-        if (reply==QMessageBox::Save) source->save();
-        else source->openFile({},{});
+        for (auto editor:{mary,regional}) {
+            if (reply==QMessageBox::Save) editor->save();
+            else editor->openFile({},{});
+        }
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
         return false;
@@ -478,9 +918,11 @@ bool Editor::leaveSource()
 void Editor::editActions()
 {
     undoButton->setEnabled(source->hasFocus()?source->document()->isUndoAvailable():
-        !previewing && edits.canUndo());
+        edits.canUndo() ? (!previewing || dynamic_cast<const FieldStroke*>(edits.command(edits.index()-1)))
+                        : !smallerLayout.isEmpty());
     redoButton->setEnabled(source->hasFocus()?source->document()->isRedoAvailable():
-        !previewing && edits.canRedo());
+        edits.canRedo() ? (!previewing || dynamic_cast<const FieldStroke*>(edits.command(edits.index())))
+                        : !largerLayout.isEmpty());
 }
 
 QWidget *Editor::inspector()
@@ -489,6 +931,8 @@ QWidget *Editor::inspector()
     right->setObjectName("right");
     right->setMinimumWidth(286);
     auto box = new QVBoxLayout(right);
+    box->setContentsMargins(5,4,5,4);
+    box->setSpacing(4);
     layer = new QButtonGroup(this);
     layer->setObjectName("layer");
     auto editRow=new QHBoxLayout;
@@ -510,22 +954,27 @@ QWidget *Editor::inspector()
     for (int i=0; i<3; ++i) {
         visible[i]=new QCheckBox("BG"+number(3-i));
         visible[i]->setObjectName("visible"+number(i));
+        connect(visible[i],&QCheckBox::toggled,this,[this,i](bool on){preferredVisibility[i]=on;});
     }
     box->addWidget(row({label("Visible"),visible[0],visible[1],visible[2],nullptr,palette},4));
     selected = label("");
     selected->setObjectName("caption");
     box->addWidget(selected);
-    tabs = new QTabWidget; tabs->setObjectName("tabs");
-    box->addWidget(tabs,1);
-    auto tiles = new QWidget;
-    auto tileBox = new QVBoxLayout(tiles);
-    tileBox->setContentsMargins(0,8,0,0);
+    auto tileBox=box;
     bank = new QComboBox;
     bank->setObjectName("bank");
     for (int i=1; i<=15; ++i) bank->addItem(number(i),i);
     flipX = new QCheckBox; bind(flipX,"Flip H"); flipX->setObjectName("flipX");
     flipY = new QCheckBox; bind(flipY,"Flip V"); flipY->setObjectName("flipY");
-    tileBox->addWidget(row({label("Bank"),bank,nullptr,flipX,flipY}));
+    tileMode=new QComboBox;
+    tileMode->setObjectName("tileMode");
+    choices(tileMode,{"4×4","Tiles","2×2","Components"});
+    tileMode->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    tileBox->addWidget(row({tileMode,bank,nullptr,flipX,flipY}));
+    connect(tileMode,&QComboBox::currentIndexChanged,this,[this]{
+        stamp.clear();
+        updateBrush();
+    });
     brushInfo = label("");
     tileBox->addWidget(brushInfo);
     sheet = new QScrollArea;
@@ -533,19 +982,34 @@ QWidget *Editor::inspector()
     atlas = new Canvas;
     atlas->setObjectName("atlas");
     atlas->setScale(2);
+    atlas->setGrid(true);
     sheet->setWidget(atlas);
     tileBox->addWidget(sheet,1);
     assetInfo = label("");
-    assetInfo->setWordWrap(true);
+    assetInfo->setWordWrap(false);
     assetInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     tileBox->addWidget(assetInfo);
-    tabs->addTab(tiles,"");
     auto eventPage = new QWidget;
     auto eventBox = new QVBoxLayout(eventPage);
-    eventBox->setContentsMargins(0,8,0,0);
+    eventBox->setContentsMargins(5,4,5,4);
+    eventBox->setSpacing(4);
     terrain = new QComboBox; terrain->setObjectName("terrain");
     terrain->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    eventBox->addWidget(label("Terrain brush"));
+    setEvent=button("Set event","setEvent");
+    connect(setEvent,&QPushButton::clicked,this,&Editor::configureEvent);
+    auto unlink=button("Unbind","unbindRow");
+    connect(unlink,&QPushButton::clicked,this,[this]{unbindEvent(false);});
+    eventBox->addWidget(row({label("Terrain brush"),nullptr,unlink,setEvent}));
+    terrainKeys=new QWidget;
+    auto keys=new QGridLayout(terrainKeys);
+    keys->setContentsMargins(0,0,0,0);
+    keys->setSpacing(2);
+    auto scroll=new QScrollArea;
+    scroll->setWidgetResizable(true);
+    scroll->setWidget(terrainKeys);
+    scroll->setFixedHeight(fontMetrics().height()*4+10);
+    eventBox->addWidget(scroll);
+    eventBox->addWidget(label("B Blocked · W Water · S Step · A Use"));
     eventBox->addWidget(terrain);
     eventInfo = label("");
     eventInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
@@ -556,7 +1020,7 @@ QWidget *Editor::inspector()
     events->setRootIsDecorated(false);
     events->setColumnWidth(0,76);
     eventBox->addWidget(events,1);
-    tabs->addTab(eventPage,"");
+    eventsDock->setWidget(eventPage);
     connect(sceneList,&QTreeWidget::currentItemChanged,this,&Editor::describeScene);
     connect(sceneList,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item) {
         QSignalBlocker guard(sceneList);
@@ -582,8 +1046,6 @@ QWidget *Editor::inspector()
         previewScenes();
     });
     translations.append([this]{
-        tabs->setTabText(0,t("Tiles"));
-        tabs->setTabText(1,t("Terrain & events").replace("&","&&"));
         sceneList->setHeaderLabels({t("Progress"),t("State")});
         events->setHeaderLabels({t("Trigger"),t("Script")});
     });
@@ -597,7 +1059,7 @@ QWidget *Editor::inspector()
     scripts->completer()->setCaseSensitivity(Qt::CaseInsensitive);
     bind(scripts->lineEdit(),"Search scripts","placeholderText");
     auto show = button("View","viewScript");
-    box->addWidget(row({scripts,show}));
+    eventBox->addWidget(row({scripts,show}));
     connect(show,&QPushButton::clicked,this,[this]{displayScript(scripts->currentText());});
     connect(scripts->lineEdit(),&QLineEdit::returnPressed,show,&QPushButton::click);
     connect(events,&QTreeWidget::itemActivated,this,[this](QTreeWidgetItem *it){
@@ -616,25 +1078,40 @@ QWidget *Editor::inspector()
         centerAt(pos);
         scripts->setCurrentText(it->data(1,Qt::UserRole).toString());
     });
-    connect(layer,&QButtonGroup::idToggled,this,[this](int,bool checked){if (checked) updateLayer();});
-    connect(tabs,&QTabWidget::currentChanged,this,[this](int index){
-        if (!index && active()==-1) layer->button(0)->setChecked(true);
+    connect(layer,&QButtonGroup::idToggled,this,[this](int id,bool checked){
+        if (!checked) return;
+        preferredLayer=id;
+        updateLayer();
     });
+    connect(layer,&QButtonGroup::idClicked,this,[this](int id){preferredLayer=id;});
     connect(terrain,&QComboBox::activated,this,[this]{
+        stamp.clear();
         layer->button(3)->setChecked(true);
+        canvas->setStamp({1,1});
         tools->button(Canvas::Paint)->click();
     });
-    connect(palette,&QComboBox::currentIndexChanged,this,[this]{render(); updateBrush();});
+    connect(palette,&QComboBox::currentIndexChanged,this,[this]{updateFieldItems(); updateBrush();});
     connect(overlay,&QButtonGroup::idToggled,this,[this](int,bool on){if (on) updateMarks();});
-    connect(bank,&QComboBox::currentIndexChanged,this,&Editor::updateBrush);
-    for (auto b : {flipX,flipY}) connect(b,&QCheckBox::toggled,this,&Editor::updateBrush);
+    auto resetStamp=[this]{stamp.clear();updateBrush();};
+    connect(bank,&QComboBox::currentIndexChanged,this,resetStamp);
+    for (auto b : {flipX,flipY}) connect(b,&QCheckBox::toggled,this,resetStamp);
     for (auto b : visible) connect(b,&QCheckBox::toggled,this,&Editor::render);
-    connect(atlas,&Canvas::applyTool,this,[this](QPoint p,Canvas::Tool){
-        int id = p.y()*16+p.x();
-        if (id>=project.map.tileCount || id==NoTile) return;
-        brush=id;
-        updateBrush();
-        if (!tools->button(Canvas::Fill)->isChecked()) tools->button(Canvas::Paint)->click();
+    atlas->setTool(Canvas::Pick);
+    connect(atlas,&Canvas::picked,this,[this](QRect area){pickArea(area,false);});
+    connect(atlas,&Canvas::requestPan,this,[this](QPoint delta){panTo(sheet,scrollPos(sheet)+delta);});
+    connect(atlas,&Canvas::requestZoom,this,[this](int delta,QPoint){
+        atlas->setScale(atlas->scale()+delta);
+        editorSettings().setValue("ui/atlasScale",atlas->scale());
+    });
+    connect(canvas,&Canvas::picked,this,[this](QRect area){pickArea(area,true);});
+    connect(canvas,&Canvas::activated,this,[this](QPoint cell){
+        if (!canvas->inBounds(cell) || displayed().grid.isEmpty()) return;
+        const auto attr=displayed().attributes.at(displayed().grid.at(cell.y()*displayed().width+cell.x()));
+        auto symbol=attr.step.isEmpty()?attr.interact:attr.step;
+        if (symbol.isEmpty()) return;
+        const auto targets=project.destinations.value(symbol);
+        if (targets.size()==1) navigate(targets.first());
+        else displayScript(symbol);
     });
     return right;
 }
@@ -642,8 +1119,10 @@ QWidget *Editor::inspector()
 void Editor::translate()
 {
     t.set(languageBox->currentData().toString());
+    localizationBox->setItemText(0,t("Follow region"));
     for (const auto &fn : translations) fn();
     listScenes();
+    updateFieldItems();
     if (project.map.name.isEmpty()) {
         status->setText(t("Open a FoMT source folder to begin."));
         return;
@@ -661,26 +1140,27 @@ void Editor::chooseProject()
     if (!dir.isEmpty()) openProject(dir,regionBox->currentText().toLower());
 }
 
-bool Editor::openProject(const QString &folder,const QString &region,const QString &map)
+bool Editor::openProject(const QString &folder,const QString &region,const QString &map,const QString &localization)
 {
     if (!project.root.isEmpty() && QDir(folder).canonicalPath()==project.root
-        && region.toLower()!=project.region && (map.isEmpty() || map==project.map.name))
-        return switchRegion(region.toLower());
+        && (region.toLower()!=project.region || localization!=project.localization)
+        && (map.isEmpty() || map==project.map.name))
+        return switchRegion(region.toLower(),localization);
     if (!canLeave()) return false;
     try {
         Project p;
-        p.open(folder,region);
+        p.open(folder,region,localization);
         p.load(map.isEmpty() ? p.names.value(0) : map);
         project = std::move(p);
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
         return false;
     }
-    QSettings().setValue("root",project.root);
-    QSettings().setValue("region",project.region);
+    recordProject();
     QSignalBlocker guard(regionBox);
     regionBox->setCurrentText(project.region.toUpper());
     choicesByMap.clear();
+    baseline={};
     refresh(true);
     return true;
 }
@@ -688,38 +1168,40 @@ bool Editor::openProject(const QString &folder,const QString &region,const QStri
 void Editor::rescan()
 {
     if (project.root.isEmpty()) { chooseProject(); return; }
-    switchRegion(project.region);
+    switchRegion(project.region,project.localization);
 }
 
-bool Editor::switchRegion(const QString &region)
+bool Editor::switchRegion(const QString &region,const QString &localization)
 {
     if (!canLeave()) return false;
     // Capture identifiers before any list or document is rebuilt. UI labels and row
     // offsets are deliberately excluded from the identity of an event or scene.
     const QString name=project.map.name;
     const auto event=eventKey();
+    const auto route=routes->currentItem()?routes->currentItem()->text(0):QString();
     const auto scriptHistory=viewedScripts;
     const auto script=scripts->currentText();
-    const bool reading=!sourcePanel->isHidden() && !scriptHistory.isEmpty();
-    const auto page=sourceTabs->currentIndex();
+    const bool reading=!scriptHistory.isEmpty();
+    if (focusWidget()==mary || focusWidget()==regional) source=static_cast<SourceEdit*>(focusWidget());
+    const int page=source==regional;
+    const auto other=(page?mary:regional)->position(!page);
     const auto location=(pendingCursor==source->textCursor().position() && !source->modified())
         ? pendingPosition : source->position(page==1);
     const auto filter=search->text();
     const auto point=canvas->selected();
     const auto scroll=scrollPos(view);
     const auto mapsOffset=maps->verticalScrollBar()->value();
-    const auto panelSizes=center->sizes();
-    const bool expanded=view->isHidden();
-    const int previous=layer->checkedId(),mode=overlay->checkedId(),tab=tabs->currentIndex();
-    const int tile=brush, operation=tools->checkedId();
-    bool shown[3];
-    for (int i=0;i<3;++i) shown[i]=visible[i]->isChecked();
+    const auto eventOffset=allEvents->verticalScrollBar()->value();
+    const auto catalogSymbol=allEvents->currentItem()
+        ? allEvents->currentItem()->data(0,Qt::UserRole).toString() : QString();
+    auto links=findChild<QComboBox*>("eventLinks");
+    const auto linkTarget=links->currentData();
     const int sceneIndex=sceneList->indexOfTopLevelItem(sceneList->currentItem());
     const auto focusedScene=sceneIndex>=0?scenes.patches[sceneIndex].symbol:QString();
     const auto prior=history;
     Project next;
     try {
-        next.open(project.root,region);
+        next.open(project.root,region,localization);
         next.load(next.names.contains(name)?name:next.names.first());
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
@@ -728,7 +1210,7 @@ bool Editor::switchRegion(const QString &region)
     project=std::move(next);
     const QSignalBlocker regionGuard(regionBox);
     regionBox->setCurrentText(project.region.toUpper());
-    QSettings().setValue("region",project.region);
+    recordProject();
     refresh(true);
     QStringList notices;
     for (const auto &place:prior)
@@ -736,7 +1218,24 @@ bool Editor::switchRegion(const QString &region)
     backButton->setEnabled(!history.isEmpty());
     if (project.map.name==name) {
         search->setText(filter);
+        if (!route.isEmpty()) {
+            auto matches=routes->findItems(route,Qt::MatchExactly);
+            if (!matches.isEmpty()) routes->setCurrentItem(matches.first());
+            updateNpcs();
+        }
         maps->verticalScrollBar()->setValue(mapsOffset);
+        if (!catalogSymbol.isEmpty()) {
+            for (int i=0;i<allEvents->topLevelItemCount();++i) {
+                auto item=allEvents->topLevelItem(i);
+                if (item->data(0,Qt::UserRole).toString()!=catalogSymbol) continue;
+                allEvents->setCurrentItem(item);
+                updateEventLinks(catalogSymbol);
+                const int index=links->findData(linkTarget);
+                if (index>=0) links->setCurrentIndex(index);
+                break;
+            }
+        }
+        allEvents->verticalScrollBar()->setValue(eventOffset);
         QStringList unmatched=choicesByMap.value(name);
         for (int i=0;i<scenes.patches.size();++i) {
             const auto &symbol=scenes.patches[i].symbol;
@@ -744,15 +1243,8 @@ bool Editor::switchRegion(const QString &region)
             if (symbol==focusedScene) sceneList->setCurrentItem(sceneList->topLevelItem(i));
         }
         if (!unmatched.isEmpty()) notices<<t("Missing scene: %1").arg(unmatched.join(", "));
-        if (layer->button(previous)->isEnabled()) layer->button(previous)->setChecked(true);
-        for (int i=0;i<3;++i) visible[i]->setChecked(shown[i] && visible[i]->isEnabled());
-        overlay->button(mode)->setChecked(true);
-        tabs->setCurrentIndex(tab);
-        if (tile<project.map.tileCount) brush=tile;
-        updateBrush();
-        if (tools->button(operation) && tools->button(operation)->isEnabled())
-            tools->button(operation)->click();
         inspect(point);
+        events->setCurrentItem(nullptr);
         missingEvent=event;
         updateEvents();
         if (!missingEvent.isEmpty()) notices<<t("Missing event: %1").arg(event.section('/',1));
@@ -761,12 +1253,10 @@ bool Editor::switchRegion(const QString &region)
     if (reading) {
         viewedScripts=scriptHistory;
         sourceBack->setEnabled(viewedScripts.size()>1);
-        sourcePanel->show();
-        view->setVisible(!expanded);
-        if (!expanded) center->setSizes(panelSizes);
-        const QSignalBlocker guard(sourceTabs);
-        sourceTabs->setCurrentIndex(page);
+
+        source=page?regional:mary;
         readSource();
+        (page?mary:regional)->restore(other);
         const auto result=source->restore(location);
         if (result!=SourceEdit::Exact) {
             pendingCursor=source->textCursor().position();
@@ -801,7 +1291,9 @@ bool Editor::navigate(const QString &name, bool remember)
     try {
         Project next = project;
         next.load(name);
-        if (remember) history.append({project.map.name,canvas->selected(),scrollPos(view)});
+        if (remember) history.append({project.map.name,canvas->selected(),scrollPos(view),
+            viewedScripts.value(viewedScripts.size()-1),
+            int(source==regional),source->textCursor().position(),canvas->scale()});
         project = std::move(next);
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
@@ -819,12 +1311,31 @@ void Editor::back()
     history.removeLast();
     search->clear();
     backButton->setEnabled(!history.isEmpty());
+    if (!place.script.isEmpty() && project.scripts().contains(place.script)) {
+        displayScript(place.script);
+        activateSource(place.page?regional:mary);
+        source->setFocus();
+        auto cursor=source->textCursor();
+        cursor.setPosition(qMin(place.cursor,source->document()->characterCount()-1));
+        source->setTextCursor(cursor);
+    }
+    zoom(place.scale);
     inspect(place.cell);
     panTo(view,place.offset);
 }
 
 void Editor::refresh(bool newProject)
 {
+    if (newProject) {
+        const QSignalBlocker guard(localizationBox);
+        localizationBox->clear();
+        localizationBox->addItem(t("Follow region"),QString());
+        for (const auto &code:project.localizations)
+            localizationBox->addItem(code,code);
+        localizationBox->setCurrentIndex(localizationBox->findData(project.localization));
+        localizationBox->setToolTip("text/"+project.textDirectory()+"/script/");
+        localizationBox->setEnabled(true);
+    }
     events->clear();
     missingEvent.clear();
     pendingCursor=-1;
@@ -832,6 +1343,22 @@ void Editor::refresh(bool newProject)
     preview={};
     canvas->setImage({},true);
     scenes=Scenes::read(project);
+    loadScenes();
+    if (newProject) {
+        actors.load(project.root);
+        fieldIcons.load(project.root);
+    }
+    // Explicitly opening a seasonal layout must keep the calendar consistent.
+    if (date.season>=0) {
+        int desired=date.season;
+        if (project.map.name.endsWith("_winter")) desired=3;
+        else if (date.season==3 && project.names.contains(project.map.name+"_winter")) desired=0;
+        date.season=desired;
+    }
+    refreshCalendar();
+    prepareSeason();
+    loadRoutes();
+    loadFieldItems();
     for (const auto &symbol:scenes.unavailable) {
         const QString warning="Unresolved patch: "+symbol;
         if (!project.warnings.contains(warning)) project.warnings.append(warning);
@@ -846,16 +1373,25 @@ void Editor::refresh(bool newProject)
     {
         QSignalBlocker guard(sceneList);
         const auto &name=project.map.name;
+        const auto selection=editorSettings().value("selected/"+localKey());
+        if (!choicesByMap.contains(name) && selection.isValid())
+            choicesByMap.insert(name,selection.toStringList());
         const bool first=!choicesByMap.contains(name);
         for (int i=0;i<scenes.patches.size();++i) {
             const auto &patch=scenes.patches[i];
             bool on=first ? ((name=="farm" || name=="farm_winter") && patch.label=="Level 0")
                           : choicesByMap.value(name).contains(patch.symbol);
+            if (date.season>=0 && (patch.group=="Season" || patch.group=="Parasols"))
+                on=patch.label==QStringList{"Spring","Summer","Fall","Winter"}.at(date.season);
             sceneList->topLevelItem(i)->setCheckState(0,on?Qt::Checked:Qt::Unchecked);
         }
         if (first) rememberScenes();
     }
-    workspace->setEnabled(true);
+    findChild<QWidget*>("emptyProject")->hide();
+    pages->show();
+    if (!layoutLoaded) loadLayout();
+    syncMenus();
+    findChild<QPushButton*>("reload")->setEnabled(true);
     issues->setText(t("Source checks")+" · "+number(project.warnings.size()));
     issues->setVisible(!project.warnings.isEmpty());
     const auto &m = project.map;
@@ -873,42 +1409,79 @@ void Editor::refresh(bool newProject)
         }
         scripts->clear();
         scripts->addItems(project.scripts());
+        findChild<QComboBox*>("eventLinks")->clear();
+        allEvents->clear();
+        for (const auto &symbol:project.scripts()) {
+            auto item=new QTreeWidgetItem(allEvents,{shortScript(symbol)});
+            item->setData(0,Qt::UserRole,symbol);
+            item->setToolTip(0,symbol+"\n"+(project.eventMaps.value(symbol)+project.eventSites.value(symbol)).join("\n"));
+        }
     }
     scripts->setCurrentIndex(-1);
     scripts->lineEdit()->clear();
-    source->openFile({},{});
+    for (auto editor:{mary,regional}) {
+        editor->openFile({},{});
+        editor->setToolTip({});
+    }
+    sourceBack->setEnabled(false);
+    external->setEnabled(false);
     view->show();
     viewedScripts.clear();
-    sourcePanel->hide();
+    activateSource(mary);
     backButton->setEnabled(!history.isEmpty());
     selectMap();
+    updateMaps();
     mapTitle->setText(pretty(m.name));
     mapTitle->setToolTip(m.name);
     sizeInfo->setText(number(m.width)+" × "+number(m.height));
+    const auto componentScroll=scrollPos(sheet);
+    const bool sameSheet=baseline.tiles==m.tiles && baseline.tileCount==m.tileCount;
+    if (!sameSheet || stampLayer<0) {
+        stamp.clear();
+        atlas->select({-1,-1});
+    }
+    if (!sameSheet) brush=0;
+    if (baseline.terrain!=m.terrain) terrain->setCurrentIndex(-1);
     baseline = m;
+    smallerLayout=project.extensionTarget(false);
+    largerLayout=project.extensionTarget(true);
     edits.clear();
+    editActions();
     updateDirty();
-    brush = 0;
     for (int i=0; i<3; ++i) {
         QSignalBlocker guard(visible[i]);
         const bool present = !m.layers.value(i).isEmpty();
-        visible[i]->setChecked(present);
+        visible[i]->setChecked(present && preferredVisibility[i]);
         visible[i]->setEnabled(present);
         visible[i]->setToolTip(m.layers.value(i));
         layer->button(i)->setEnabled(present);
     }
     layer->button(3)->setEnabled(!m.grid.isEmpty());
-    canvas->setImage({},true);
-    layer->button(0)->setChecked(true);
-    tools->button(Canvas::Inspect)->click();
-    overlay->button(0)->setChecked(true);
-    render();
-    updateLayer();
+    {
+        QSignalBlocker guard(layer);
+        auto target=layer->button(preferredLayer);
+        if (!target->isEnabled()) {
+            for (auto candidate:layer->buttons())
+                if (candidate->isEnabled()) { target=candidate; break; }
+        }
+        target->setChecked(true);
+    }
+    if (stampLayer!=active()) stamp.clear();
+    previewScenes();
     zoom(canvas->scale());
     panTo(view,{0,0});
-    previewScenes();
-    updateBrush();
+    panTo(sheet,sameSheet?componentScroll:QPoint());
     updateInfo({-1,-1});
+    for (int index=0;index<events->topLevelItemCount();++index) {
+        auto item=events->topLevelItem(index);
+        const auto symbol=item->data(1,Qt::UserRole).toString();
+        if (!project.scripts().contains(symbol)) continue;
+        events->setCurrentItem(item);
+        QScopedValueRollback<bool> automatic(autoScript,true);
+        displayScript(symbol);
+        canvas->setFocus();
+        break;
+    }
 }
 
 void Editor::selectMap()
@@ -919,12 +1492,205 @@ void Editor::selectMap()
     if (it) maps->scrollToItem(it);
 }
 
+QWidget *Editor::calendarControls()
+{
+    auto panel=new QWidget;
+    panel->setObjectName("calendarBar");
+    auto box=new QHBoxLayout(panel);
+    box->setContentsMargins(0,0,0,0);
+    box->setSpacing(4);
+    box->addWidget(label("Season"));
+    auto seasons=new QButtonGroup(panel);
+    const QStringList names{"Spring","Summer","Fall","Winter"};
+    for (int i=0;i<names.size();++i) {
+        auto pick=button(names[i],"season"+names[i]);
+        pick->setCheckable(true);
+        pick->setMinimumWidth(42);
+        seasons->addButton(pick,i);
+        box->addWidget(pick);
+    }
+    auto allDates=button("All dates","allDates");
+    auto day=new QSpinBox;
+    day->setObjectName("scheduleDay");
+    day->setMaximumWidth(64);
+    day->setMinimumWidth(56);
+    day->setRange(1,30);
+    day->setValue(date.day);
+    day->setKeyboardTracking(false);
+    auto weekday=new QLabel;
+    weekday->setObjectName("weekday");
+    auto weather=new QComboBox;
+    weather->setObjectName("scheduleWeather");
+    choices(weather,{"Sunny","Rain","Snow","Typhoon","Blizzard"});
+    auto options=button("Conditions","scheduleOptions");
+    auto menu=new QMenu(options);
+    options->setMenu(menu);
+    auto year=new QSpinBox;
+    year->setObjectName("scheduleYear");
+    year->setRange(1,200);
+    year->setKeyboardTracking(false);
+    auto yearAction=new QWidgetAction(menu);
+    yearAction->setDefaultWidget(row({label("Year"),year}));
+    menu->addAction(yearAction);
+    auto spouse=menu->addMenu("");
+    bind(spouse,"Spouse","title");
+    auto spouses=new QActionGroup(menu);
+    for (const QString name:{"","ann","elli","karen","mary","popuri","goddess"}) {
+        auto action=spouse->addAction(name);
+        if (name.isEmpty()) bind(action,"Unmarried");
+        action->setData(name);
+        spouses->addAction(action);
+        action->setCheckable(true);
+        action->setChecked(name.isEmpty());
+    }
+    auto children=new QActionGroup(menu);
+    for (const QString key:{"No child","Child under 60 days","Child 60+ days"}) {
+        auto action=menu->addAction("");
+        bind(action,key);
+        action->setCheckable(true);
+        action->setData(children->actions().size());
+        children->addAction(action);
+        action->setChecked(action->data().toInt()==0);
+    }
+    refreshCalendar=[=]{
+        const bool on=date.season>=0;
+        seasons->button(fieldSeason())->setChecked(true);
+        allDates->setText("NPC · "+t("All dates"));
+        allDates->setEnabled(on);
+        todaySchedules->setEnabled(on);
+        for (auto a:children->actions()) a->setEnabled(!date.spouse.isEmpty());
+        day->setVisible(on);
+        weekday->setVisible(on);
+        weather->setVisible(on);
+        options->setVisible(on);
+        if (!on) return;
+        const auto shortDay=QLocale(t.code()).dayName(date.weekday()?date.weekday():7,QLocale::ShortFormat);
+        weekday->setText(shortDay+(date.festival()?" ★":""));
+        weekday->setToolTip(t("Year %1").arg(date.year)+(date.festival()?" · "+t("Festival schedule"):""));
+        options->setText(date.year==1?t("Conditions"):t("Year %1").arg(date.year));
+    };
+    auto applySeason=[=](int next){
+        const int before=date.season;
+        date.season=next;
+        if (before!=date.season && date.season>=0 && !project.map.name.isEmpty()) {
+            auto base=project.map.name;
+            if (base.endsWith("_winter")) base.chop(7);
+            const auto target=date.season==3?base+"_winter":base;
+            if (project.names.contains(target) && target!=project.map.name) {
+                const auto scroll=scrollPos(view);
+                if (!navigate(target)) {
+                    date.season=before;
+                    refreshCalendar();
+                    return;
+                }
+                panTo(view,scroll);
+            }
+        }
+        if (next<0) resetNpcFilters();
+        else todaySchedules->setChecked(true);
+        date.day=day->value();
+        date.year=year->value();
+        date.weather=weather->currentIndex();
+        date.spouse=spouses->checkedAction()->data().toString();
+        date.child=children->checkedAction()->data().toInt();
+        refreshCalendar();
+        if (before!=date.season && date.season>=0) {
+            QSignalBlocker guard(sceneList);
+            bool changed=false;
+            for (int i=0;i<scenes.patches.size();++i) {
+                const auto &patch=scenes.patches.at(i);
+                if (patch.group!="Season" && patch.group!="Parasols") continue;
+                auto item=sceneList->topLevelItem(i);
+                const auto state=patch.label==QStringList{"Spring","Summer","Fall","Winter"}.at(date.season)?Qt::Checked:Qt::Unchecked;
+                if (item->checkState(0)!=state) {
+                    item->setCheckState(0,state);
+                    changed=true;
+                }
+            }
+            if (changed) { rememberScenes(); previewScenes(); }
+        }
+        prepareSeason();
+        const bool playing=next>=0 && mainPlayer->playing() && groupFrame>=0;
+        routes->setCurrentItem(nullptr);
+        updateMaps();
+        if (playing) mainPlayer->playNow();
+        if (date.season>=0) status->setText(t("Preview only. Other story flags use initial values."));
+    };
+    connect(seasons,&QButtonGroup::idClicked,this,applySeason);
+    connect(allDates,&QPushButton::clicked,this,[applySeason]{applySeason(-1);});
+    auto apply=[this,applySeason]{applySeason(date.season);};
+    connect(weather,&QComboBox::currentIndexChanged,this,apply);
+    for (auto spin:{year,day}) connect(spin,&QSpinBox::valueChanged,this,apply);
+    for (auto group:{spouses,children}) connect(group,&QActionGroup::triggered,this,apply);
+    auto flag=[=](QString key,bool *value){
+        auto action=menu->addAction("");
+        bind(action,key);
+        action->setCheckable(true);
+        connect(action,&QAction::toggled,this,[=](bool on){*value=on; apply();});
+    };
+    flag("Spouse works",&date.working);
+    menu->addSeparator();
+    flag("Cliff at winery",&date.winery);
+    flag("Met Lou",&date.lou);
+    flag("Met Van",&date.van);
+    bind(options,"Preview only. Other story flags use initial values.","toolTip");
+    box->addSpacing(6);
+    box->addWidget(day);
+    box->addWidget(weekday);
+    box->addWidget(weather);
+    box->addWidget(options);
+    box->addStretch();
+    box->addWidget(allDates);
+    translations.append(refreshCalendar);
+    refreshCalendar();
+    return panel;
+}
+
+bool Editor::filterNpcDate() const
+{
+    return date.season>=0 && todaySchedules->isChecked();
+}
+
+void Editor::resetNpcFilters()
+{
+    allSchedules->setChecked(true);
+    auto timeFilter=findChild<QCheckBox*>("filterTime");
+    const QSignalBlocker timeGuard(timeFilter),searchGuard(search);
+    timeFilter->setChecked(false);
+    routes->setProperty("minute",-1);
+    if (findChild<QTabWidget*>("catalog")->currentIndex()==2) search->clear();
+    routes->setCurrentItem(nullptr);
+    groupFrame=-1;
+}
+
 void Editor::updateMaps()
 {
     QString key = pretty(search->text().trimmed());
+    const int tab=findChild<QTabWidget*>("catalog")->currentIndex();
+    updateFieldItems();
+    for (auto tree:{allEvents,routes})
+        for (int index=0;index<tree->topLevelItemCount();++index) {
+            auto item=tree->topLevelItem(index);
+            const int minute=routes->property("minute").toInt();
+            const bool excluded=tree==routes && minute>=0 &&
+                (minute<item->data(0,Qt::UserRole+1).toInt() || minute>=item->data(0,Qt::UserRole+2).toInt());
+            bool filtered=(tree==routes?tab==2:tab==1) &&
+                !pretty(item->text(0)).contains(key,Qt::CaseInsensitive);
+            if (tree==routes) {
+                if (filterNpcDate()) {
+                    const auto name=item->data(0,Qt::UserRole+4).toString();
+                    const auto table=scheduleTables.value(name).value(date.choice(name));
+                    if (!table.isEmpty() && !item->data(0,Qt::UserRole+10).toStringList().contains(table))
+                        filtered=true;
+                }
+                item->setData(0,Qt::UserRole+9,filtered);
+            }
+            item->setHidden(excluded || filtered);
+        }
+    updateNpcs();
     for (int i=0;i<maps->topLevelItemCount();++i) {
         auto it = maps->topLevelItem(i);
-        it->setHidden(!it->text(1).contains(key,Qt::CaseInsensitive) && !it->text(0).contains(key));
+        it->setHidden(tab==0 && !it->text(1).contains(key,Qt::CaseInsensitive) && !it->text(0).contains(key));
     }
 }
 
@@ -944,10 +1710,28 @@ void Editor::displayScript(const QString &symbol, bool remember)
     if (remember && (viewedScripts.isEmpty() || viewedScripts.last()!=name)) viewedScripts.append(name);
     sourceBack->setEnabled(viewedScripts.size()>1);
     scripts->setCurrentText(name);
-    sourcePanel->show();
-    QSignalBlocker guard(sourceTabs);
-    sourceTabs->setCurrentIndex(0);
+    if (!autoScript) revealScript();
+    source=mary;
     readSource();
+}
+
+void Editor::activateSource(SourceEdit *editor)
+{
+    source=editor;
+    const auto path=source->toolTip();
+    external->setEnabled(!path.isEmpty());
+    auto label=viewedScripts.isEmpty()?QString():viewedScripts.last();
+    const auto file=QFileInfo(path).fileName();
+    if (file.startsWith(label)) label=file;
+    else if (!file.isEmpty()) label+="   ·   "+file;
+    if (editor==regional && !path.isEmpty()) label="text/"+project.textDirectory()+"/script/"+file;
+    sourceTitle->setText(label.isEmpty()?t("Scripts and text"):label);
+    sourceTitle->setToolTip(path);
+    scriptHeader->setToolTip(path);
+    auto line=sourcePanel->findChild<QSpinBox*>("line");
+    QSignalBlocker guard(line);
+    line->setMaximum(source->blockCount());
+    line->setValue(source->textCursor().blockNumber()+1);
 }
 
 void Editor::readSource()
@@ -955,29 +1739,25 @@ void Editor::readSource()
     pendingCursor=-1;
     if (viewedScripts.isEmpty()) return;
     const auto name = viewedScripts.last();
-    try {
-        sourcePath = sourceTabs->currentIndex() ? project.textPath(name) : project.scriptPath(name);
-    } catch (const std::exception &e) {
-        sourcePath.clear();
-        status->setText(QString::fromUtf8(e.what()));
-    }
-    source->setToolTip(sourcePath);
-    external->setEnabled(!sourcePath.isEmpty());
-    loadedTab=sourceTabs->currentIndex();
-    try {
-        source->openFile(sourcePath,t("No source for this region"));
-        if (!loadedTab && !sourcePath.isEmpty()) {
-            source->goToLine(project.scriptLine(name));
-            QTextEdit::ExtraSelection focus;
-            focus.cursor=source->textCursor();
-            focus.format.setProperty(QTextFormat::FullWidthSelection,true);
-            focus.format.setBackground(QColor("#d9f3e5"));
-            source->setExtraSelections({focus});
+    for (auto editor:{mary,regional}) {
+        editor->openFile({},{});
+        editor->setToolTip({});
+        try {
+            const auto path=editor==mary?project.scriptPath(name):project.textPath(name);
+            editor->openFile(path,t("No source for this region"));
+            editor->setToolTip(path);
+        } catch (const std::exception &error) {
+            status->setText(QString::fromUtf8(error.what()));
         }
-        if (!source->isReadOnly()) source->setFocus();
-    } catch (const std::exception &e) {
-        showError(QString::fromUtf8(e.what()));
     }
+    activateSource(source);
+    mary->goToLine(project.scriptLine(name));
+    QTextEdit::ExtraSelection focus;
+    focus.cursor=mary->textCursor();
+    focus.format.setProperty(QTextFormat::FullWidthSelection,true);
+    focus.format.setBackground(QColor("#d9f3e5"));
+    mary->setExtraSelections({focus});
+    source->setFocus();
     updateDirty();
 }
 
@@ -996,6 +1776,14 @@ void Editor::updateEvents()
     QTreeWidgetItem *restore=nullptr;
     QSignalBlocker guard(terrain);
     const int old = terrain->currentIndex();
+    setEvent->setEnabled(!m.grid.isEmpty() && !previewing);
+    for (auto key:{"unbindRow","unbindEvent"}) findChild<QPushButton*>(key)->setEnabled(setEvent->isEnabled());
+    auto keys=static_cast<QGridLayout*>(terrainKeys->layout());
+    while (auto item=keys->takeAt(0)) {
+        item->widget()->hide();
+        item->widget()->deleteLater();
+        delete item;
+    }
     terrain->clear();
     terrain->setEnabled(!m.grid.isEmpty() && !previewing);
     events->clear();
@@ -1011,6 +1799,24 @@ void Editor::updateEvents()
         if (!attr.step.isEmpty()) desc+=" · "+t("Step")+" "+shortScript(attr.step).section('_',0,0);
         if (!attr.interact.isEmpty()) desc+=" · "+t("Use")+" "+shortScript(attr.interact).section('_',0,0);
         terrain->addItem(number(i)+"  "+desc);
+        auto key=new QToolButton;
+        QString letters;
+        if (attr.blocked) letters+="B";
+        if (attr.water) letters+="W";
+        if (!attr.step.isEmpty()) letters+="S";
+        if (!attr.interact.isEmpty()) letters+="A";
+        key->setText(number(i)+(letters.isEmpty()?QString():" "+letters));
+        key->setToolTip(terrain->itemText(i)+"\n"+attr.step+"\n"+attr.interact);
+        const QString color=!attr.interact.isEmpty()?"#ffe28b":!attr.step.isEmpty()?"#dcc1ff":
+            attr.water?"#98d6fa":attr.blocked?"#ffa7a7":"#a8ebc2";
+        key->setStyleSheet("QToolButton{background:"+color+";color:#142e28;border:1px solid #849c96;padding:3px} QToolButton:hover{border:2px solid #145d4f}");
+        key->setEnabled(!previewing);
+        key->setMinimumWidth(30);
+        keys->addWidget(key,i/6,i%6);
+        connect(key,&QToolButton::clicked,this,[this,i]{
+            terrain->setCurrentIndex(i);
+            emit terrain->activated(i);
+        });
         auto addEvent = [&](const QString &symbol, const QString &kind) {
             if (symbol.isEmpty() || first[i]<0) return;
             auto item = new QTreeWidgetItem(events,{number(i)+" "+t(kind),shortScript(symbol)});
@@ -1024,6 +1830,11 @@ void Editor::updateEvents()
         };
         addEvent(attr.step,"Step");
         addEvent(attr.interact,"Use");
+    }
+    syncFieldEvents();
+    if (previous.startsWith("field/")) for (int i=0;i<events->topLevelItemCount();++i) {
+        auto row=events->topLevelItem(i);
+        if (row->data(1,Qt::UserRole+1).toString()==previous) restore=row;
     }
     if (restore) {
         events->setCurrentItem(restore);
@@ -1041,6 +1852,23 @@ void Editor::inspect(QPoint pos,bool reveal)
     if (!canvas->inBounds(pos)) return;
     canvas->select(pos);
     updateInfo(pos);
+    for (const auto &marker:canvas->fieldMarkers()) if (marker.tiles().contains(pos*8)) {
+        eventInfo->setText(t("Field items")+" · "+t("Blocked")+" · "+marker.action);
+        if (marker.script.isEmpty() && eventKey().startsWith("field/")) events->setCurrentItem(nullptr);
+        if (!marker.script.isEmpty()) {
+            const auto key="field/"+marker.script+"/"+number(marker.row);
+            for (int i=0;i<events->topLevelItemCount();++i) {
+                auto row=events->topLevelItem(i);
+                if (row->data(1,Qt::UserRole+1).toString()==key) {
+                    events->setCurrentItem(row);
+                    events->scrollToItem(row);
+                    scripts->setCurrentText(marker.script);
+                    break;
+                }
+            }
+        }
+        return;
+    }
     const auto &m=displayed();
     if (m.grid.isEmpty()) return;
     const int index=m.grid.at(pos.y()*m.width+pos.x());
@@ -1048,7 +1876,7 @@ void Editor::inspect(QPoint pos,bool reveal)
     QString info = number(pos.x())+", "+number(pos.y())+"  ·  "+terrain->itemText(index);
     eventInfo->setText(info);
     if (reveal && (!a.step.isEmpty() || !a.interact.isEmpty())) {
-        tabs->setCurrentIndex(1);
+
         const QString sym = a.interact.isEmpty()?a.step:a.interact;
         scripts->setCurrentText(sym);
         for (int i=0;i<events->topLevelItemCount();++i) {
@@ -1080,10 +1908,10 @@ void Editor::updateInfo(QPoint pos)
 void Editor::updateLayer()
 {
     const bool isTerrain=active()==-1;
-    tabs->setCurrentIndex(isTerrain?1:0);
-    if (isTerrain && !overlay->checkedId()) overlay->button(4)->setChecked(true);
-    tools->button(Canvas::Erase)->setEnabled(!isTerrain && !previewing);
-    if (isTerrain && tools->checkedId()==Canvas::Erase) tools->button(Canvas::Inspect)->click();
+    if (stampLayer!=active()) stamp.clear();
+    updateBrush();
+    if (isTerrain && !overlay->checkedId() && !editorSettings().contains("ui/overlay")) overlay->button(4)->setChecked(true);
+    restoreTool();
     updateInfo(canvas->selected());
 }
 
@@ -1091,14 +1919,25 @@ void Editor::updateBrush()
 {
     if (project.map.name.isEmpty()) return;
     const int b = bank->currentData().toInt();
-    atlas->setImage(project.atlas(palette->currentIndex(),b));
-    atlas->select({brush%16,brush/16});
+    const bool raw=tileMode->currentIndex()==1;
+    for (auto control:QList<QWidget*>{bank,flipX,flipY}) control->setVisible(raw);
+    const bool packed=active()>=0 && (tileMode->currentIndex()==0 || tileMode->currentIndex()==2);
+    componentCells.clear();
+    atlas->setGrouping(packed?(tileMode->currentIndex()==0?4:2):0);
+    atlas->setImage(packed?componentSheet(tileMode->currentIndex()==0?4:2):raw?project.atlas(palette->currentIndex(),b):
+        (previewing?preview:project).render(palette->currentIndex(),active()<0?7:1<<active()));
+    if (stamp.isEmpty()) stampSize={1,1};
+    canvas->setStamp(stampSize);
+    atlas->setStamp(stampSize);
+    if (stamp.isEmpty()) atlas->select(raw?QPoint(brush%16,brush/16):QPoint(-1,-1));
     brushInfo->setText(t("Tile")+" "+number(brush)+"    "+hex(brush|(b<<12)|(flipX->isChecked()<<10)|(flipY->isChecked()<<11)));
     const auto &m = project.map;
+    if (stamp.isEmpty() && !raw) brushInfo->setText(t("Pick a component first"));
+    if (!stamp.isEmpty()) brushInfo->setText(number(stampSize.width())+" × "+number(stampSize.height())+"  ·  "+t("Components"));
     const auto refs=project.users(m.tiles);
     const QString files=QFileInfo(m.tiles).fileName()+"\n"+QFileInfo(m.palettes.value(palette->currentIndex())).fileName();
-    assetInfo->setText(t("Used by %1 layouts").arg(refs.size())+"\n"+files);
-    assetInfo->setToolTip(m.tiles+"\n"+refs.join("\n"));
+    assetInfo->setText(t("Used by %1 layouts").arg(refs.size())+"  ·  "+QFileInfo(m.tiles).fileName());
+    assetInfo->setToolTip(files+"\n"+refs.join("\n"));
 }
 
 void Editor::updateMarks()
@@ -1108,18 +1947,30 @@ void Editor::updateMarks()
     if (m.grid.isEmpty() || mode==0) {canvas->setMarks({});return;}
     QImage mask(m.width,m.height,QImage::Format_ARGB32);
     mask.fill(Qt::transparent);
+    QByteArray flags(m.grid.size(),0);
     for (int i=0; i<m.grid.size(); ++i) {
         const auto &a=m.attributes.at(m.grid.at(i));
         QRgb color=0;
-        if ((mode==1 || mode==4) && a.blocked) color=qRgba(230,50,64,104);
-        if ((mode==3 || mode==4) && a.water) color=qRgba(42,136,255,152);
+        if ((mode==1 || mode==4) && a.blocked) { color=qRgba(211,40,57,126); flags[i]|=1; }
+        if ((mode==3 || mode==4) && a.water) { color=qRgba(27,105,223,148); flags[i]|=2; }
         if (mode==2 || mode==4) {
-            if (!a.interact.isEmpty()) color=qRgba(255,190,21,165);
-            if (!a.step.isEmpty()) color=qRgba(152,74,235,171);
+            if (!a.interact.isEmpty()) { color=qRgba(233,158,9,164); flags[i]|=8; }
+            if (!a.step.isEmpty()) { color=qRgba(131,55,212,163); flags[i]|=4; }
         }
         mask.setPixel(i%m.width,i/m.width,color);
     }
-    canvas->setMarks(mask);
+    // Runtime objects replace BG2 cells. Do not draw the original terrain
+    // letters or tint over their images when the map overlay is enabled.
+    if (visible[1]->isChecked()) for (const auto &marker:canvas->fieldMarkers()) {
+        if (marker.sprite.isNull()) continue;
+        const QRect area=marker.tiles();
+        for (int y=area.top()/8;y<=area.bottom()/8 && y<m.height;++y)
+            for (int x=area.left()/8;x<=area.right()/8 && x<m.width;++x) {
+                flags[y*m.width+x]=0;
+                mask.setPixel(x,y,0);
+            }
+    }
+    canvas->setMarks(mask,flags);
 }
 
 void Editor::centerAt(QPoint p)
@@ -1137,6 +1988,7 @@ void Editor::zoom(int scale,QPoint anchor)
     const auto fixed = canvas->mapTo(view->viewport(),anchor);
     const int previous=canvas->scale();
     canvas->setScale(scale);
+    editorSettings().setValue("ui/mapScale",canvas->scale());
     panTo(view,anchor*(double(canvas->scale())/previous)-fixed);
     zoomText->setText(number(canvas->scale()*100)+"%");
 }
@@ -1146,7 +1998,20 @@ void Editor::render()
     if (project.map.name.isEmpty()) return;
     int mask=0;
     for (int i=0;i<3;++i) if (visible[i]->isChecked()) mask|=1<<i;
-    canvas->setImage((previewing?preview:project).render(palette->currentIndex(),mask));
+    seasonView.map=displayed();
+    // Field items replace BG2 cells before BG1 is drawn. Keep these runtime
+    // writes out of the selected layout, tile brush and undo history.
+    auto &cells=seasonView.map.cells[1];
+    QList<QPair<QPoint,QImage>> sprites;
+    if (mask&2) for (const auto &marker:canvas->fieldMarkers()) {
+        if (marker.sprite.isNull()) continue;
+        const auto rect=marker.tiles();
+        for (int y=rect.top()/8;y<=rect.bottom()/8 && y<seasonView.map.height;++y)
+            for (int x=rect.left()/8;x<=rect.right()/8 && x<seasonView.map.width;++x)
+                cells[y*seasonView.map.width+x]=0x3ff;
+        sprites.append({rect.topLeft(),marker.sprite});
+    }
+    canvas->setImage(seasonView.render(palette->currentIndex(),mask,sprites));
     updateMarks();
 }
 
@@ -1183,33 +2048,33 @@ void Editor::apply(QPoint p,Canvas::Tool mode)
     if (previewing) return;
     if (z<0 ? m.grid.isEmpty() : m.layers.value(z).isEmpty()) return;
     const int old=value(z,index);
-    if (mode==Canvas::Pick) {
-        if (z<0) terrain->setCurrentIndex(old);
-        else if ((old&NoTile)==NoTile) {
-            tools->button(Canvas::Erase)->click();
-            inspect(p);
-            return;
-        } else if ((old>>12)==0) {
-            status->setText(t("Bank 0 is external. Choose a local bank."));
-            return;
-        } else {
-            brush=old&NoTile;
-            flipX->setChecked(old&0x400);
-            flipY->setChecked(old&0x800);
-            bank->setCurrentIndex((old>>12)-1);
-            tabs->setCurrentIndex(0);
-            updateBrush();
-            sheet->ensureVisible((brush%16)*16+8,(brush/16)*16+8);
-        }
-        inspect(p);
-        tools->button(Canvas::Paint)->click();
-        return;
-    }
     if (z>=0 && !visible[z]->isChecked()) {
         status->setText(t("Show the active layer before painting."));
         return;
     }
+    if ((mode==Canvas::Paint || mode==Canvas::Fill) && stamp.isEmpty() && z>=0 && tileMode->currentIndex()!=1) {
+        status->setText(t("Pick a component first"));
+        return;
+    }
+    if (mode==Canvas::Paint && !stamp.isEmpty() && z==stampLayer) {
+        for (int row=0;row<stampSize.height() && p.y()+row<m.height;++row)
+            for (int col=0;col<stampSize.width() && p.x()+col<m.width;++col) {
+                const int dst=index+row*m.width+col;
+                const int data=stamp.at(row*stampSize.width()+col);
+                if (value(z,dst)==data) continue;
+                if (!before.contains(dst)) before.insert(dst,value(z,dst));
+                assign(z,dst,data);
+            }
+        canvas->select(p);
+        queueRender();
+        return;
+    }
+    if (mode==Canvas::Fill && stamp.size()>1) {
+        status->setText(t("Select one tile to fill"));
+        return;
+    }
     const int next=z<0 ? terrain->currentIndex() : mode==Canvas::Erase ? NoTile :
+        stamp.size()==1?stamp.first():
         brush|(bank->currentData().toInt()<<12)|(flipX->isChecked()<<10)|(flipY->isChecked()<<11);
     if (next<0 || old==next) return;
     auto write=[&](int i){
@@ -1255,9 +2120,25 @@ bool Editor::dirty(int channel) const
     return channel<0?baseline.grid!=project.map.grid:baseline.cells[channel]!=project.map.cells[channel];
 }
 
+void Editor::changeField(QString slot,QString kind,int season,QPoint pos)
+{
+    auto next=fields;
+    const auto error=next.change(slot,npcMap,kind,season,pos,QSize(project.map.width,project.map.height)*8);
+    if (!error.isEmpty()) { status->setText(t(error)); return; }
+    edits.push(new FieldStroke([this,prior=fields,next](bool redo){
+        fields=redo?next:prior;
+        rebuildFields();
+        updateFieldItems();
+        updateDirty();
+    }));
+    canvas->setFocus();
+    editActions();
+}
+
 void Editor::updateDirty()
 {
-    int count=source->modified()?1:0;
+    int count=int(mary->modified())+int(regional->modified());
+    count+=(fields.source!=originalFields.source)+(fields.header!=originalFields.header);
     for (int i=-1;i<3;++i) count+=dirty(i);
     saveButton->setEnabled(count>0);
     changed->setText(count?t("%1 modified files").arg(count):QString());
@@ -1284,7 +2165,11 @@ bool Editor::save()
                                   QMessageBox::Cancel)!=QMessageBox::Save) return false;
     }
     try {
-        source->save();
+        mary->save();
+        regional->save();
+        fields.save(project.root,originalFields);
+        originalFields=fields;
+        updateDirty();
         for (int channel=-1;channel<3;++channel) {
             if (!dirty(channel)) continue;
             project.save(channel);
@@ -1302,6 +2187,7 @@ bool Editor::save()
 
 bool Editor::canLeave()
 {
+    if (!closeRoute()) return false;
     if (painting) return false;
     if (!saveButton->isEnabled()) return true;
     const auto answer=QMessageBox::question(this,t("Unsaved changes"),t("Save changes to %1?").arg(project.map.name),
@@ -1316,7 +2202,19 @@ void Editor::showError(const QString &message)
 
 void Editor::closeEvent(QCloseEvent *event)
 {
-    if (canLeave()) event->accept();
+    if (canLeave()) {
+        auto settings=editorSettings();
+        if (layoutLoaded) {
+            setScriptExpanded(false);
+            suspendFloats(false);
+            settings.setValue("ui/docks",focusLayout.isEmpty()?workspace->saveState(1):focusLayout);
+            suspendFloats(true);
+        }
+        settings.setValue("ui/geometry",saveGeometry());
+        settings.setValue("ui/scriptZoom",mary->zoomLevel());
+        settings.setValue("ui/textZoom",regional->zoomLevel());
+        event->accept();
+    }
     else event->ignore();
 }
 
@@ -1367,6 +2265,18 @@ void Editor::rememberScenes()
     saved.clear();
     for (int i=0;i<scenes.patches.size();++i)
         if (sceneList->topLevelItem(i)->checkState(0)==Qt::Checked) saved.append(scenes.patches[i].symbol);
+    if (!project.root.isEmpty() && !scenes.patches.isEmpty())
+        editorSettings().setValue("selected/"+localKey(),saved);
+}
+
+void Editor::restoreTool()
+{
+    for (auto op : {Canvas::Paint,Canvas::Pick,Canvas::Erase,Canvas::Fill})
+        tools->button(op)->setEnabled(!previewing && !(op==Canvas::Erase && active()==-1));
+    const bool fallback=layer->checkedId()!=preferredLayer && preferredTool!=Canvas::Pan;
+    const int actual=!fallback && tools->button(preferredTool)->isEnabled()?preferredTool:Canvas::Inspect;
+    tools->button(actual)->setChecked(true);
+    canvas->setTool(Canvas::Tool(actual));
 }
 
 void Editor::previewScenes()
@@ -1378,13 +2288,12 @@ void Editor::previewScenes()
     if (previewing) {
         preview=project;
         preview.map=scenes.compose(project.map,selectedPatches);
-        tools->button(Canvas::Inspect)->click();
     } else preview={};
     baseButton->setEnabled(previewing);
-    for (auto op : {Canvas::Paint,Canvas::Pick,Canvas::Erase,Canvas::Fill})
-        tools->button(op)->setEnabled(!previewing && !(op==Canvas::Erase && active()==-1));
+    restoreTool();
     editActions();
     atlas->setEnabled(!previewing);
+    updateBrush();
     mapTitle->setText(pretty(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
     updateEvents();
     updateInfo(canvas->selected());

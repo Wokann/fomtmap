@@ -1,4 +1,5 @@
 #include "sourceedit.h"
+#include <QPainter>
 #include <QFile>
 #include <QFileInfo>
 #include <QKeyEvent>
@@ -11,15 +12,15 @@
 #include <stdexcept>
 
 namespace {
-class MaryHighlighter final : public QSyntaxHighlighter
+class ScriptHighlighter final : public QSyntaxHighlighter
 {
 public:
-    explicit MaryHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
+    explicit ScriptHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
 private:
     void highlightBlock(const QString &line) override
     {
         static const QRegularExpression token(
-            R"re((//.*)|("(?:\\.|[^"\\])*")|(#\w+|\b(?:if|else|while|void|return|const|char|switch|case|break|mary_text_table)\b)|(\b(?:EventScript_|gText_)\w+)|(\b[A-Z_][A-Z_0-9]+\b))re");
+            R"re((//.*)|("(?:\\.|[^"\\])*")|(#\w+|\b(?:if|else|while|void|return|const|char|switch|case|break|continue|default|goto|NEG|script_table|mary_text_table)\b)|(\b(?:EventScript_|gText_)\w+)|(\b[A-Z_][A-Z_0-9]+\b))re");
         for (auto it=token.globalMatch(line);it.hasNext();) {
             const auto m=it.next();
             const QColor color(m.capturedStart(1)>=0?"#697e78":m.capturedStart(2)>=0?"#99531b":
@@ -41,9 +42,49 @@ QByteArray contents(const QString &path)
 
 SourceEdit::SourceEdit(QWidget *parent) : QPlainTextEdit(parent)
 {
-    new MaryHighlighter(document());
+    gutter=new QWidget(this);
+    gutter->setObjectName("lineNumbers");
+    gutter->installEventFilter(this);
+    connect(this,&QPlainTextEdit::blockCountChanged,this,&SourceEdit::layoutGutter);
+    connect(this,&QPlainTextEdit::updateRequest,this,[this]{gutter->update();});
+    connect(this,&QPlainTextEdit::cursorPositionChanged,this,[this]{gutter->update();});
+    layoutGutter();
+    new ScriptHighlighter(document());
     setLineWrapMode(WidgetWidth);
     setReadOnly(true);
+}
+
+void SourceEdit::layoutGutter()
+{
+    const int width=12+fontMetrics().horizontalAdvance('9')*qMax(2,int(QString::number(blockCount()).size()));
+    if (viewportMargins().left()!=width) setViewportMargins(width,0,0,0);
+    const auto area=viewport()->geometry();
+    gutter->setGeometry(area.left()-width,area.top(),width,area.height());
+    gutter->update();
+}
+
+void SourceEdit::resizeEvent(QResizeEvent *event)
+{
+    QPlainTextEdit::resizeEvent(event);
+    layoutGutter();
+}
+
+bool SourceEdit::eventFilter(QObject *object,QEvent *event)
+{
+    if (object!=gutter || event->type()!=QEvent::Paint)
+        return QPlainTextEdit::eventFilter(object,event);
+    QPainter painter(gutter);
+    painter.fillRect(gutter->rect(),QColor("#eff4f2"));
+    painter.setFont(font());
+    for (auto block=firstVisibleBlock();block.isValid();block=block.next()) {
+        const int top=qRound(blockBoundingGeometry(block).translated(contentOffset()).top());
+        if (top>=gutter->height()) break;
+        const bool current=block.blockNumber()==textCursor().blockNumber();
+        painter.setPen(QColor(current?"#006650":"#637973"));
+        painter.drawText(0,top,gutter->width()-6,fontMetrics().height(),Qt::AlignRight|Qt::AlignVCenter,
+                         QString::number(block.blockNumber()+1));
+    }
+    return true;
 }
 
 void SourceEdit::openFile(const QString &fileName,const QString &placeholder)
@@ -96,6 +137,7 @@ void SourceEdit::scaleBy(int delta)
     const int target=delta==0?0:qBound(-4,zoom+delta,32);
     zoomIn(target-zoom);
     zoom=target;
+    layoutGutter();
 }
 
 void SourceEdit::goToLine(int line)
@@ -226,12 +268,32 @@ void SourceEdit::keyPressEvent(QKeyEvent *e)
     QPlainTextEdit::keyPressEvent(e);
 }
 
+void SourceEdit::mouseDoubleClickEvent(QMouseEvent *event)
+{
+    QPlainTextEdit::mouseDoubleClickEvent(event);
+    if (event->button()==Qt::LeftButton) followAt(event->pos());
+}
+
+void SourceEdit::followAt(QPoint point)
+{
+    auto cursor=cursorForPosition(point);
+    if (textTable) {
+        for (const auto &entry:entries(toPlainText())) {
+            if (cursor.position()>=entry.begin && cursor.position()<entry.end) {
+                emit followText(entry.name);
+                break;
+            }
+        }
+        return;
+    }
+    cursor.select(QTextCursor::WordUnderCursor);
+    emit follow(cursor.selectedText());
+}
+
 void SourceEdit::mousePressEvent(QMouseEvent *e)
 {
     if (e->button()==Qt::LeftButton && e->modifiers().testFlag(Qt::ControlModifier)) {
-        auto cursor=cursorForPosition(e->pos());
-        cursor.select(QTextCursor::WordUnderCursor);
-        emit follow(cursor.selectedText());
+        followAt(e->pos());
         return;
     }
     QPlainTextEdit::mousePressEvent(e);

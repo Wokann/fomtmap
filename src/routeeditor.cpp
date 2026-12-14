@@ -1,0 +1,704 @@
+#include "editor.h"
+#include "routeplayer.h"
+#include "scheduleroute.h"
+#include <QtWidgets>
+
+namespace {
+class RouteView final : public QGraphicsView
+{
+public:
+    QPolygon path;
+    int selected=0;
+    std::function<void(int)> select;
+    std::function<void(QPoint)> change;
+    std::function<void()> commit;
+    QPointF marker;
+    bool playing=false,drawMode=false;
+    std::function<void(const QPolygon &)> applyStroke;
+    std::function<void(int,QPoint)> contextMenu;
+    QStringList labels;
+    QString countdown;
+    QList<QList<QImage>> walking;
+    QList<QImage> idle;
+    int facing=0,phase=0;
+    std::function<void(QPoint)> insert;
+
+    RouteView()
+    {
+        setScene(new QGraphicsScene(this));
+        setMouseTracking(true);
+        setTransformationAnchor(AnchorUnderMouse);
+        scale(2,2);
+    }
+
+protected:
+    void drawForeground(QPainter *painter,const QRectF &) override
+    {
+        painter->setRenderHint(QPainter::Antialiasing);
+        painter->setPen(QPen(QColor("#43244f"),4));
+        painter->drawPolyline(path);
+        painter->setPen(QPen(QColor("#ffe46a"),2));
+        painter->drawPolyline(path);
+        for (int index=1;index<path.size();++index) {
+            QLineF segment(path[index-1],path[index]);
+            if (segment.length()<14) continue;
+            painter->save();
+            painter->translate(segment.center());
+            painter->rotate(-segment.angle());
+            painter->setBrush(QColor("#ffe46a"));
+            painter->setPen(QPen(QColor("#43244f"),1));
+            painter->drawPolygon(QPolygon{{4,0},{-3,-3},{-3,3}});
+            painter->restore();
+        }
+        auto font=painter->font();
+        font.setPixelSize(7);
+        font.setBold(true);
+        painter->setFont(font);
+        for (int index=0;index<path.size();++index) {
+            painter->setBrush(index==selected?QColor("#bc4118"):QColor("#13594f"));
+            painter->setPen(QPen(Qt::white,1));
+            painter->drawEllipse(path[index],6,6);
+            painter->drawText(QRect(path[index]-QPoint(6,6),QSize(12,12)),Qt::AlignCenter,QString::number(index));
+        }
+        if (!stroke.isEmpty()) {
+            painter->setPen(QPen(QColor("#11394b"),4));
+            painter->drawPolyline(stroke);
+            painter->setPen(QPen(QColor("#56ffeb"),2,Qt::DashLine));
+            painter->drawPolyline(stroke);
+            painter->setPen(QPen(QColor("#11394b"),1));
+            painter->setBrush(QColor("#56ffeb"));
+            for (const auto &point:stroke) painter->drawEllipse(point,3,3);
+        }
+        auto badge=[&](QPointF point,const QString &text,QColor color){
+            if (text.isEmpty()) return;
+            painter->save();
+            const auto at=painter->worldTransform().map(point);
+            painter->resetTransform();
+            painter->setFont(this->font());
+            QRect box=painter->fontMetrics().boundingRect(text).adjusted(-6,-3,6,3);
+            box.moveCenter(at.toPoint());
+            painter->setBrush(color);
+            painter->setPen(Qt::NoPen);
+            painter->drawRoundedRect(box,5,5);
+            painter->setPen(Qt::white);
+            painter->drawText(box,Qt::AlignCenter,text);
+            painter->restore();
+        };
+        for (int node=1;node<labels.size();++node)
+            badge(path[node]+QPoint(0,14),labels[node],QColor("#944411"));
+        if (playing) {
+            const auto frames=walking.value(facing);
+            const auto sprite=(!countdown.isEmpty() || frames.isEmpty())?idle.value(facing):frames.at(phase%frames.size());
+            if (!sprite.isNull()) {
+                painter->setRenderHint(QPainter::SmoothPixmapTransform,false);
+                painter->setPen(Qt::NoPen);
+                painter->setBrush(QColor(0,0,0,85));
+                painter->drawEllipse(marker,8.0,2.5);
+                painter->drawImage(marker.toPoint()-QPoint(48,64),sprite);
+            } else {
+                painter->setPen(QPen(Qt::white,1.5));
+                painter->setBrush(QColor("#e12c68"));
+                painter->drawEllipse(marker,4.0,4.0);
+            }
+            badge(marker-QPointF(0,36),countdown,QColor("#963413"));
+        }
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (!drawMode && event->button()==Qt::LeftButton) {
+            moving=false;
+            insert(mapToScene(event->pos()).toPoint());
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        const auto point=mapToScene(event->pos()).toPoint();
+        const int hit=nodeAt(event->pos());
+        if (event->button()==Qt::RightButton) {
+            if (!stroke.isEmpty()) cancelStroke();
+            else contextMenu(hit,point);
+            return;
+        }
+        if (event->button()==Qt::MiddleButton) {
+            panning=true;
+            lastPan=event->pos();
+            viewport()->setCursor(Qt::ClosedHandCursor);
+            return;
+        }
+        if (event->button()!=Qt::LeftButton) return;
+        if (hit>=0) select(hit);
+        if (drawMode && !(event->modifiers()&Qt::ControlModifier)) {
+            select(selected);
+            pressedAt=event->pos();
+            startedOnNode=hit>=0;
+            samples<<path[selected];
+            stroke=samples;
+            if (hit<0) extend(point);
+            else viewport()->update();
+        } else if (hit>=0) moving=true;
+        else {
+            panning=true;
+            lastPan=event->pos();
+        }
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        const auto point=mapToScene(event->pos()).toPoint();
+        if (panning) {
+            const auto delta=lastPan-event->pos();
+            lastPan=event->pos();
+            horizontalScrollBar()->setValue(horizontalScrollBar()->value()+delta.x());
+            verticalScrollBar()->setValue(verticalScrollBar()->value()+delta.y());
+        } else if (moving) change(point);
+        else if (!stroke.isEmpty()) extend(point);
+        else viewport()->setCursor(nodeAt(event->pos())>=0?Qt::PointingHandCursor:
+            drawMode?Qt::CrossCursor:Qt::OpenHandCursor);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (panning) {
+            panning=false;
+            viewport()->unsetCursor();
+        }
+        if (event->button()!=Qt::LeftButton) return;
+        if (moving) {
+            moving=false;
+            commit();
+        } else if (!stroke.isEmpty()) {
+            extend(mapToScene(event->pos()).toPoint());
+            const auto line=stroke;
+            cancelStroke();
+            if (line.size()>1) applyStroke(line);
+        }
+    }
+
+    void keyPressEvent(QKeyEvent *event) override
+    {
+        if (event->key()==Qt::Key_Escape && !stroke.isEmpty()) {
+            cancelStroke();
+            return;
+        }
+        QGraphicsView::keyPressEvent(event);
+    }
+
+    void focusOutEvent(QFocusEvent *event) override
+    {
+        cancelStroke();
+        panning=false;
+        if (moving) { moving=false; commit(); }
+        QGraphicsView::focusOutEvent(event);
+    }
+
+    void wheelEvent(QWheelEvent *event) override
+    {
+        const double factor=event->angleDelta().y()>0?1.25:0.8;
+        const double next=transform().m11()*factor;
+        if (next>=0.5 && next<=6) scale(factor,factor);
+        event->accept();
+    }
+
+private:
+    bool moving=false,panning=false;
+    QPoint lastPan;
+    QPolygon stroke,samples;
+    QPoint pressedAt;
+    bool startedOnNode=false;
+    int nodeAt(QPoint pixel) const
+    {
+        int hit=-1;
+        double nearest=qMax(8.0,7*transform().m11());
+        for (int index=0;index<path.size();++index) {
+            const auto distance=QLineF(pixel,mapFromScene(path[index])).length();
+            if (distance<nearest || (distance==nearest && index==selected)) {
+                nearest=distance;
+                hit=index;
+            }
+        }
+        return hit;
+    }
+
+    void cancelStroke()
+    {
+        samples.clear();
+        stroke.clear();
+        viewport()->update();
+    }
+
+    void extend(QPoint point)
+    {
+        const int tolerance=qBound(3,qRound(12/transform().m11()),12);
+        if (startedOnNode && samples.size()==1 &&
+            (mapFromScene(point)-pressedAt).manhattanLength()<QApplication::startDragDistance()) return;
+        if (point==samples.last()) return;
+        samples<<point;
+        QPolygon simplified;
+        simplified<<samples.first();
+        QList<QPair<int,int>> ranges{{0,int(samples.size()-1)}};
+        while (!ranges.isEmpty()) {
+            const auto [first,last]=ranges.takeLast();
+            const QPointF start=samples[first],delta=QPointF(samples[last])-start;
+            const double lengthSquared=QPointF::dotProduct(delta,delta);
+            double maximum=tolerance*tolerance;
+            int turn=-1;
+            for (int index=first+1;index<last;++index) {
+                const QPointF relative=QPointF(samples[index])-start;
+                const double ratio=lengthSquared?qBound(0.0,QPointF::dotProduct(relative,delta)/lengthSquared,1.0):0;
+                const auto offset=relative-ratio*delta;
+                const double deviation=QPointF::dotProduct(offset,offset);
+                if (deviation>maximum) { maximum=deviation;turn=index; }
+            }
+            if (turn<0) simplified<<samples[last];
+            else {
+                ranges.append({turn,last});
+                ranges.append({first,turn});
+            }
+        }
+        stroke.clear();
+        stroke<<simplified.first();
+        auto append=[&](QPoint target){
+            const auto change=target-stroke.last();
+            if (change.manhattanLength()<tolerance) return;
+            if (stroke.size()>1) {
+                const auto previous=stroke.last()-stroke[stroke.size()-2];
+                if (QPointF::dotProduct(previous,change)>0) stroke.removeLast();
+            }
+            stroke<<target;
+        };
+        for (int index=1;index<simplified.size();++index) {
+            const auto target=simplified[index];
+            const auto delta=target-stroke.last();
+            const auto origin=stroke.last();
+            if (qAbs(delta.x())>=qAbs(delta.y())) {
+                append({target.x(),origin.y()});
+                append({stroke.last().x(),target.y()});
+            } else {
+                append({origin.x(),target.y()});
+                append({target.x(),stroke.last().y()});
+            }
+        }
+        viewport()->update();
+    }
+};
+
+struct RouteSession {
+    struct Snapshot { ScheduleRoute data; int node; };
+    ScheduleRoute route;
+    QList<Snapshot> history;
+    int position=0;
+};
+}
+
+bool Editor::closeRoute(bool force)
+{
+    auto panel=routePage->findChild<QWidget*>("routeEditorPage");
+    if (!panel) return true;
+    if (!force && panel->findChild<QPushButton*>("saveRoute")->isEnabled() &&
+        QMessageBox::question(this,t("Unsaved changes"),t("Discard route changes?"),
+            QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Discard) return false;
+    pages->setCurrentIndex(0);
+    pages->setTabText(1,t("Edit route"));
+    panel->setObjectName({});
+    routePage->layout()->removeWidget(panel);
+    pages->tabBar()->hide();
+    panel->hide();
+    panel->setParent(nullptr);
+    panel->deleteLater();
+    pages->setTabEnabled(1,routes->currentItem() && !routes->currentItem()->isHidden());
+    return true;
+}
+
+void Editor::editRoute()
+{
+    auto item=routes->currentItem();
+    if (!item || item->isHidden()) { pages->setCurrentIndex(0); return; }
+    if (auto existing=routePage->findChild<QWidget*>("routeEditorPage")) {
+        if (existing->property("title").toString()==item->text(0)) { pages->setCurrentIndex(1); return; }
+        if (!closeRoute()) return;
+    }
+    const auto name=item->data(0,Qt::UserRole+4).toString();
+    const auto title=item->text(0);
+    const int index=item->data(0,Qt::UserRole+6).toInt();
+    const auto path=item->data(0,Qt::UserRole).value<QPolygon>();
+    const auto file=project.root+"/src/npc_schedule_"+name+".cc";
+    auto state=std::make_shared<RouteSession>();
+    if (QFileInfo(file).canonicalFilePath()!=file ||
+        !state->route.load(file,index,item->data(0,Qt::UserRole+7).toByteArray(),path)) {
+        pages->setCurrentIndex(0);
+        showError(t("Route changed or unsupported"));
+        return;
+    }
+
+    const int departure=item->data(0,Qt::UserRole+1).toInt();
+    auto gameTime=[=](int row){
+        return QTime(6,0).addSecs(60*(departure+(row?state->route.parameter(row):0))).toString("HH:mm");
+    };
+    auto panelRoot=new QWidget;
+    panelRoot->setObjectName("routeEditorPage");
+    panelRoot->setProperty("title",title);
+    routePage->layout()->addWidget(panelRoot);
+    pages->tabBar()->show();
+    pages->setTabEnabled(1,true);
+    pages->setCurrentIndex(1);
+    auto layout=new QVBoxLayout(panelRoot);
+    auto heading=new QLabel(title+"   ·   "+npcMap);
+    layout->addWidget(heading);
+    auto top=new QHBoxLayout;
+    layout->addLayout(top);
+    auto player=new RoutePlayer(t,"playRoute");
+    player->setObjectName("routePlayer");
+    auto undo=new QPushButton(t("Undo"));
+    auto redo=new QPushButton(t("Redo"));
+    undo->setObjectName("routeUndo");
+    redo->setObjectName("routeRedo");
+    undo->setShortcut(QKeySequence::Undo);
+    redo->setShortcut(QKeySequence::Redo);
+    auto draw=new QPushButton(t("Draw path"));
+    auto move=new QPushButton(t("Move points"));
+    draw->setObjectName("drawPath");
+    move->setObjectName("movePoints");
+    auto modes=new QButtonGroup(panelRoot);
+    for (auto mode:{draw,move}) {
+        mode->setCheckable(true);
+        modes->addButton(mode);
+        top->addWidget(mode);
+    }
+    draw->setEnabled(state->route.canResize());
+    top->addWidget(undo);
+    top->addWidget(redo);
+    auto playback=new QLabel;
+    playback->setObjectName("routeStatus");
+    top->addWidget(playback,1);
+    layout->addWidget(player);
+
+    auto split=new QSplitter;
+    layout->addWidget(split,1);
+    auto map=new RouteView;
+    map->setObjectName("routeMap");
+    connect(draw,&QPushButton::toggled,map,[map](bool checked){
+        map->drawMode=checked;
+        map->viewport()->setCursor(checked?Qt::CrossCursor:Qt::OpenHandCursor);
+    });
+    (state->route.canResize()?draw:move)->setChecked(true);
+    map->walking=actors.walking.value(name);
+    map->idle=actors.frames.value(name);
+    map->facing=item->data(0,Qt::UserRole+5).toInt();
+    const auto image=(previewing?preview:project).render(palette->currentIndex());
+    map->scene()->addPixmap(QPixmap::fromImage(image));
+    map->setSceneRect(QRectF(image.rect().united(path.boundingRect()).adjusted(-32,-32,32,32)));
+    split->addWidget(map);
+    auto panel=new QWidget;
+    auto side=new QVBoxLayout(panel);
+    side->setContentsMargins(6,0,0,0);
+    auto nodes=new QListWidget;
+    nodes->setObjectName("routePoints");
+    auto actions=new QHBoxLayout;
+    auto addX=new QPushButton(t("Add X"));
+    auto addY=new QPushButton(t("Add Y"));
+    auto remove=new QPushButton(t("Delete point"));
+    addX->setObjectName("addX");
+    addY->setObjectName("addY");
+    remove->setObjectName("deletePoint");
+    for (auto action:{addX,addY,remove}) actions->addWidget(action);
+    side->addLayout(actions);
+    auto hint=new QLabel(t(state->route.canResize()?"Draw help":"Missing matching header"));
+    hint->setWordWrap(true);
+    side->addWidget(hint);
+    side->addWidget(nodes,1);
+    auto controls=new QHBoxLayout;
+    auto horizontal=new QSpinBox;
+    auto vertical=new QSpinBox;
+    horizontal->setObjectName("routeX");
+    vertical->setObjectName("routeY");
+    for (auto field:{horizontal,vertical}) {
+        field->setRange(-32768,32767);
+        field->setPrefix(field==horizontal?"X  ":"Y  ");
+        field->setKeyboardTracking(false);
+        controls->addWidget(field);
+    }
+    auto parameter=new QSpinBox;
+    parameter->setObjectName("routeParameter");
+    parameter->setRange(0,65535);
+    parameter->setKeyboardTracking(false);
+    parameter->setPrefix(t(state->route.speed?"Speed":"Minutes")+" ");
+    controls->addWidget(parameter);
+    side->addLayout(controls);
+    auto delay=new QSpinBox;
+    delay->setObjectName("routeDelay");
+    delay->setRange(0,65535);
+    delay->setKeyboardTracking(false);
+    delay->setPrefix(t("Wait frames")+"  ");
+    auto facing=new QComboBox;
+    facing->addItems({t("Face down"),t("Face up"),t("Face left"),t("Face right")});
+    auto waits=new QHBoxLayout;
+    waits->addWidget(delay);
+    waits->addWidget(facing);
+    side->addLayout(waits);
+    delay->setVisible(state->route.speed);
+    facing->setVisible(state->route.speed);
+    side->addWidget(new QLabel(QFileInfo(file).fileName()+" · "+t("Live source preview")));
+    auto code=new QPlainTextEdit;
+    code->setObjectName("routeCode");
+    code->setReadOnly(true);
+    code->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    side->addWidget(code,2);
+    auto usage=new QLabel(t("Used by schedules")+": "+state->route.references.join(", "));
+    usage->setWordWrap(true);
+    side->addWidget(usage);
+    split->addWidget(panel);
+    split->setSizes({660,400});
+    auto buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+    auto save=buttons->button(QDialogButtonBox::Save);
+    save->setObjectName("saveRoute");
+    save->setShortcut(QKeySequence::Save);
+    layout->addWidget(buttons);
+    state->history.append({state->route,0});
+    auto markSource=[=](int index){
+        int line=0;
+        auto text=state->route.preview(departure,index,line);
+        if (code->toPlainText()!=text) code->setPlainText(text);
+        auto cursor=QTextCursor(code->document()->findBlockByNumber(line));
+        cursor.movePosition(QTextCursor::StartOfBlock);
+        cursor.movePosition(QTextCursor::EndOfBlock,QTextCursor::KeepAnchor);
+        code->setTextCursor(cursor);
+        code->ensureCursorVisible();
+    };
+    auto refresh=[=]{
+        map->path=state->route.path();
+        player->setDuration(state->route.duration());
+        if (player->reset) player->reset();
+        const int node=map->selected;
+        QSignalBlocker guardDelay(delay),guardFacing(facing);
+        delay->setEnabled(node>0);
+        facing->setEnabled(node>0);
+        delay->setValue(state->route.waitFrames(node));
+        facing->setCurrentIndex(state->route.waitFacing(node));
+        map->labels.clear();
+        for (int row=0;row<map->path.size();++row) {
+            int wait=state->route.waitFrames(row);
+            map->labels.append(wait?t("Wait %1 f").arg(wait):
+                !state->route.speed?gameTime(row):QString());
+        }
+        const QSignalBlocker guardNodes(nodes),guardParameter(parameter);
+        addX->setEnabled(state->route.canResize() && map->path.size()<256);
+        addY->setEnabled(addX->isEnabled());
+        remove->setEnabled(state->route.canRemove(node));
+        parameter->setEnabled(node>0);
+        parameter->setValue(node?state->route.parameter(node):0);
+        while (nodes->count()<map->path.size()) nodes->addItem(QString());
+        while (nodes->count()>map->path.size()) delete nodes->takeItem(nodes->count()-1);
+        nodes->setCurrentRow(node);
+        for (int row=0;row<map->path.size();++row) {
+            const auto coord=map->path[row];
+            QString timing;
+            if (!row || !state->route.speed) timing=gameTime(row);
+            if (row) timing+="  "+(state->route.speed?QString("v=%1"):t("+%1 game min")).arg(state->route.parameter(row));
+            if (state->route.waitFrames(row)) timing+="  "+t("Wait %1 f").arg(state->route.waitFrames(row));
+            nodes->item(row)->setText(QString("%1   (%2, %3)   %4").arg(row).arg(coord.x()).arg(coord.y()).arg(state->route.detail(row)+"   "+timing));
+        }
+        QSignalBlocker guardX(horizontal),guardY(vertical);
+        horizontal->setEnabled(state->route.controls(node,false));
+        vertical->setEnabled(state->route.controls(node,true));
+        horizontal->setValue(map->path[node].x());
+        vertical->setValue(map->path[node].y());
+        markSource(node);
+        pages->setTabText(1,t("Edit route")+(state->route.changed()?" *":""));
+        map->viewport()->update();
+        save->setEnabled(state->route.changed());
+        undo->setEnabled(state->position>0);
+        redo->setEnabled(state->position+1<state->history.size());
+    };
+    map->commit=[=]{
+        if (state->history[state->position].data.revised()==state->route.revised()) return;
+        state->history.resize(++state->position);
+        state->history.append({state->route,map->selected});
+        refresh();
+    };
+    map->change=[=](QPoint coord){
+        state->route.move(map->selected,coord);
+        refresh();
+    };
+    map->select=[=](int node){
+        QSignalBlocker block(nodes);
+        nodes->setCurrentRow(node);
+        state->history[state->position].node=node;
+        map->selected=node;
+        refresh();
+    };
+    connect(nodes,&QListWidget::currentRowChanged,panelRoot,[=](int row){
+        if (row<0) return;
+        map->select(row);
+        map->centerOn(map->path[row]);
+    });
+    for (auto field:{horizontal,vertical})
+        connect(field,&QSpinBox::valueChanged,panelRoot,[=]{
+            map->change({horizontal->value(),vertical->value()});
+            map->commit();
+            map->setSceneRect(map->sceneRect().united(QRectF(map->path.boundingRect()).adjusted(-32,-32,32,32)));
+            map->centerOn(map->path[map->selected]);
+        });
+    auto restore=[=]{
+        state->route=state->history[state->position].data;
+        map->selected=state->history[state->position].node;
+        refresh();
+        map->ensureVisible(QRectF(map->path[map->selected],QSizeF(1,1)));
+    };
+    connect(undo,&QPushButton::clicked,panelRoot,[=]{--state->position;restore();});
+    connect(redo,&QPushButton::clicked,panelRoot,[=]{++state->position;restore();});
+    connect(parameter,&QSpinBox::valueChanged,panelRoot,[=](int value){
+        if (!map->selected) return;
+        state->route.setParameter(map->selected,value);
+        map->commit();
+        refresh();
+    });
+    map->insert=[=](QPoint coord){
+        if (!state->route.insert(map->selected,coord)) return;
+        ++map->selected;
+        map->commit();
+        map->setSceneRect(map->sceneRect().united(QRectF(map->path.boundingRect()).adjusted(-32,-32,32,32)));
+    };
+    connect(addX,&QPushButton::clicked,panelRoot,[=]{
+        auto point=map->path[map->selected];
+        map->insert(point+QPoint(point.x()+16<image.width()?16:-16,0));
+    });
+    connect(addY,&QPushButton::clicked,panelRoot,[=]{
+        auto point=map->path[map->selected];
+        map->insert(point+QPoint(0,point.y()+16<image.height()?16:-16));
+    });
+    connect(remove,&QPushButton::clicked,panelRoot,[=]{
+        if (!state->route.remove(map->selected)) return;
+        --map->selected;
+        map->commit();
+    });
+
+    auto updateWait=[=]{
+        state->route.setWait(map->selected,delay->value(),facing->currentIndex());
+        map->commit();
+    };
+    connect(delay,&QSpinBox::valueChanged,panelRoot,updateWait);
+    connect(facing,&QComboBox::currentIndexChanged,panelRoot,updateWait);
+    map->applyStroke=[=](const QPolygon &line){
+        if (line.size()<2 || line.first()!=map->path.value(map->selected)) return;
+        auto next=state->route;
+        int cursor=map->selected;
+        for (int index=1;index<line.size();++index) {
+            if (!next.insert(cursor,line[index])) {
+                playback->setText(t("Cannot insert stroke"));
+                return;
+            }
+            ++cursor;
+        }
+        state->route=std::move(next);
+        map->selected=cursor;
+        map->commit();
+        nodes->scrollToItem(nodes->currentItem());
+        map->setSceneRect(map->sceneRect().united(QRectF(map->path.boundingRect()).adjusted(-32,-32,32,32)));
+    };
+    map->contextMenu=[=](int hit,QPoint point){
+        player->stop();
+        QMenu menu(map);
+        menu.setObjectName("routeMenu");
+        if (hit>=0) {
+            map->select(hit);
+            auto extend=menu.addAction(t("Draw from here"));
+            extend->setEnabled(draw->isEnabled());
+            connect(extend,&QAction::triggered,draw,&QPushButton::click);
+            if (hit && state->route.speed) {
+                auto wait=menu.addAction(t("Wait frames"));
+                connect(wait,&QAction::triggered,panelRoot,[=]{delay->setFocus();delay->selectAll();});
+            }
+            auto erase=menu.addAction(t("Delete point"));
+            erase->setObjectName("deleteHere");
+            erase->setEnabled(state->route.canRemove(hit));
+            connect(erase,&QAction::triggered,remove,&QPushButton::click);
+        } else {
+            int segment=-1;
+            QPoint target=point;
+            double best=8/map->transform().m11();
+            for (int node=1;node<map->path.size();++node) {
+                const auto first=map->path[node-1],last=map->path[node];
+                const QPoint projected(qBound(qMin(first.x(),last.x()),point.x(),qMax(first.x(),last.x())),
+                                       qBound(qMin(first.y(),last.y()),point.y(),qMax(first.y(),last.y())));
+                const double distance=QLineF(point,projected).length();
+                if (distance>best || projected==first || projected==last) continue;
+                best=distance;
+                segment=node-1;
+                target=projected;
+            }
+            auto add=menu.addAction(t(segment>=0?"Split segment":"Connect here"));
+            add->setObjectName("insertHere");
+            add->setEnabled(addX->isEnabled());
+            connect(add,&QAction::triggered,panelRoot,[=]{
+                if (segment>=0) map->select(segment);
+                const auto from=map->path[map->selected];
+                QPolygon line{from};
+                if (from.x()!=target.x() && from.y()!=target.y())
+                    line<<QPoint(target.x(),from.y());
+                line<<target;
+                map->applyStroke(line);
+            });
+        }
+        menu.exec(map->viewport()->mapToGlobal(map->mapFromScene(point)));
+    };
+    player->draw=[=](qint64 current){
+        map->playing=true;
+        const auto sample=state->route.frameAt(current);
+        if (sample.node) {
+            const auto node=sample.node,left=sample.left;
+            const bool waiting=sample.waiting;
+            if (map->property("currentNode").toInt()!=node) {
+                map->setProperty("currentNode",node);
+                markSource(node);
+            }
+            for (int row=0;row<nodes->count();++row)
+                nodes->item(row)->setBackground(row==node?QBrush(waiting?QColor("#ffe2bb"):QColor("#cef3ea")):QBrush());
+            const auto seconds=QString::number(left/60.0/player->speed(),'f',1);
+            map->countdown=waiting?t("Wait %1 f").arg(left):QString();
+            map->marker=sample.position;
+            map->facing=sample.facing;
+            playback->setText(waiting?t("Waiting at %1 · %2 f · %3 s").arg(node).arg(left).arg(seconds):
+                               t("To %1 · %2 s").arg(node).arg(seconds));
+            map->phase=current/7;
+            map->setProperty("walkFacing",map->facing);
+            map->setProperty("waiting",waiting);
+            map->ensureVisible(QRectF(map->marker-QPointF(16,46),QSizeF(32,62)));
+            map->viewport()->update();
+            return;
+        }
+    };
+    player->reset=[=]{
+        map->playing=false;
+        map->setProperty("currentNode",0);
+        map->countdown.clear();
+        for (int row=0;row<nodes->count();++row) nodes->item(row)->setBackground(QBrush());
+        map->setProperty("waiting",false);
+        playback->setText(t("Preview walk"));
+        map->viewport()->update();
+    };
+    connect(player->findChild<QPushButton*>("stopPlayback"),&QPushButton::clicked,panelRoot,[=]{
+        markSource(map->selected);
+        map->centerOn(map->path.first());
+    });
+    connect(buttons,&QDialogButtonBox::rejected,panelRoot,[this]{closeRoute();});
+    connect(buttons,&QDialogButtonBox::accepted,panelRoot,[=]{
+        if (QMessageBox::question(panelRoot,t("Save"),t("Save changes to %1?").arg(QFileInfo(file).fileName()+
+            (state->route.resized()?" + "+state->route.headerName():QString()))+
+            "\n"+usage->text()+"\n"+t("Shared route warning"),QMessageBox::Save|QMessageBox::Cancel,
+            QMessageBox::Cancel)!=QMessageBox::Save) return;
+        if (!state->route.save()) {
+            QMessageBox::critical(panelRoot,t("Project error"),t("Route save failed"));
+            return;
+        }
+        closeRoute(true);
+        loadRoutes();
+        const auto matches=routes->findItems(title,Qt::MatchExactly);
+        if (!matches.isEmpty()) routes->setCurrentItem(matches.first());
+        updateMaps();
+        status->setText(t("Saved and verified"));
+    });
+    map->select(state->route.canResize()?path.size()-1:0);
+    QTimer::singleShot(0,panelRoot,[map]{map->centerOn(map->path.boundingRect().center());});
+}

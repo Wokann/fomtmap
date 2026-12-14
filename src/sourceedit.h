@@ -10,6 +10,8 @@ public:
     void openFile(const QString &path,const QString &placeholder);
     bool modified() const { return !isReadOnly() && document()->isModified(); }
     void save();
+    void setTextTable(bool on) { textTable=on; }
+    int zoomLevel() const { return zoom; }
     void scaleBy(int delta);
     void goToLine(int line);
     struct Position {
@@ -22,16 +24,24 @@ public:
     bool search(const QString &term,bool backwards=false);
 signals:
     void follow(QString symbol);
+    void followText(QString symbol);
     void findRequested();
     void lineRequested();
     void nextRequested(bool backwards);
 protected:
+    void resizeEvent(QResizeEvent *) override;
+    bool eventFilter(QObject *, QEvent *) override;
     void wheelEvent(QWheelEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
     void mousePressEvent(QMouseEvent *) override;
 private:
+    QWidget *gutter=nullptr;
+    void layoutGutter();
+    void followAt(QPoint point);
     QString path;
     QByteArray original;
     bool bom=false, crlf=false;
+    bool textTable=false;
     int zoom=0;
 };

@@ -9,15 +9,15 @@ if(MSVC)
 endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
 add_library(editor STATIC
-    src/fieldtable.cpp src/fieldtable.h
-    src/actors.cpp src/actors.h src/scheduledate.h src/scheduleroute.cpp src/scheduleroute.h src/routeplayer.cpp src/routeplayer.h
-    src/registration.cpp src/preferences.h
-    src/scriptformat.h
-    src/project.cpp src/project.h
+    src/fieldtable.cpp src/fieldtable.h src/preferences.h
+    src/project.cpp src/project.h src/scriptformat.h
     src/scenes.cpp src/scenes.h
     src/sourceedit.cpp src/sourceedit.h
     src/canvas.cpp src/canvas.h
-    src/editor.cpp src/editor.h
+    src/editor.cpp src/editor.h src/menus.cpp
+    src/fielditems.cpp src/workflows.cpp src/registration.cpp src/manage.cpp
+    src/actors.cpp src/actors.h
+    src/scheduleroute.cpp src/scheduleroute.h src/routeeditor.cpp src/routeplayer.cpp src/routeplayer.h
     src/language.cpp src/language.h
 )
 target_include_directories(editor PUBLIC src)
