@@ -6,13 +6,17 @@
 class Language
 {
 public:
-    Language();
+    explicit Language(const QString &directory = {});
+    static QString normalize(QString code);
+    QStringList codes() const { return available; }
+    QString name(const QString &code) const { return names.value(code,code); }
     void set(const QString &code);
     QString operator()(const QString &key) const;
     QString code() const { return current; }
 private:
     QString current;
-    int column = 0;
-    QHash<QString, QStringList> rows;
+    QStringList available;
+    QHash<QString,QString> names;
+    QHash<QString,QHash<QString,QString>> catalogs;
     QTranslator controls;
 };

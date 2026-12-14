@@ -1,33 +1,79 @@
 #include "language.h"
 
 #include <QCoreApplication>
+#include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLibraryInfo>
+#include <QRegularExpression>
 
-Language::Language()
+namespace {
+QStringList placeholders(const QString &value)
 {
-    QFile file(":/i18n/messages.tsv");
-    if (!file.open(QIODevice::ReadOnly))
-        qFatal("Missing language catalog");
-    for (const auto &line : QString::fromUtf8(file.readAll()).split('\n', Qt::SkipEmptyParts)) {
-        auto fields = line.trimmed().split('\t');
-        if (fields.size() != 4 || rows.contains(fields.first()))
-            qFatal("Invalid language catalog row: %s", qPrintable(line));
-        rows.insert(fields.first(), fields);
+    static const QRegularExpression parameter(R"(%L?[1-9][0-9]?)");
+    QStringList result;
+    for (auto it=parameter.globalMatch(value);it.hasNext();) result.append(it.next().captured());
+    result.sort();
+    return result;
+}
+}
+
+QString Language::normalize(QString code)
+{
+    auto parts=code.toLower().replace('-','_').split('_');
+    for (int i=1;i<parts.size();++i)
+        if (parts[i].size()==2) parts[i]=parts[i].toUpper();
+    return parts.join('_');
+}
+
+Language::Language(const QString &directory)
+{
+    const QDir dir(directory.isEmpty()?QCoreApplication::applicationDirPath()+"/language":directory);
+    const QRegularExpression pattern(R"(^.+\.([a-z]{2,8}(?:[-_][a-z0-9]{1,8})*)\.json$)",
+                                     QRegularExpression::CaseInsensitiveOption);
+    for (const auto &fileName:dir.entryList(QDir::Files,QDir::Name)) {
+        const auto match=pattern.match(fileName);
+        if (!match.hasMatch()) continue;
+        const auto code=normalize(match.captured(1));
+        if (catalogs.contains(code)) continue;
+        QFile file(dir.filePath(fileName));
+        if (!file.open(QIODevice::ReadOnly)) continue;
+        const auto doc=QJsonDocument::fromJson(file.readAll());
+        if (!doc.isObject()) continue;
+        auto obj=doc.object();
+        auto label=obj.take("@name").toString().trimmed();
+        if (label.isEmpty() || (code!="en" && label=="English")) label=match.captured(1);
+        names.insert(code,label);
+        auto &messages=catalogs[code];
+        for (auto it=obj.constBegin();it!=obj.constEnd();++it) {
+            const auto value=it.value().toString();
+            if (!value.trimmed().isEmpty() && placeholders(it.key())==placeholders(value))
+                messages.insert(it.key(),value);
+        }
     }
+    // English source strings remain usable even when the whole directory is missing.
+    available=names.keys();
+    available.removeAll("en");
+    available.sort();
+    if (!names.contains("en")) names.insert("en","English");
+    available.prepend("en");
+    if (available.removeAll("zh_CN")) available.prepend("zh_CN");
 }
 
 void Language::set(const QString &code)
 {
-    const QStringList locales = {"en", "zh_CN", "ja", "de"};
-    column = qMax(0, int(locales.indexOf(code)));
-    current = locales.at(column);
+    current=normalize(code);
+    if (!names.contains(current)) current="en";
     QCoreApplication::removeTranslator(&controls);
-    if (column && controls.load("qtbase_" + current, QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+    if (current!="en" && (controls.load("qtbase_"+current,":/qtbase") ||
+                          controls.load("qtbase_"+current,QLibraryInfo::path(QLibraryInfo::TranslationsPath))))
         QCoreApplication::installTranslator(&controls);
 }
 
 QString Language::operator()(const QString &key) const
 {
-    return rows.value(key).value(column, key);
+    const auto translated=catalogs.value(current).value(key);
+    if (!translated.isEmpty()) return translated;
+    return catalogs.value("en").value(key,key);
 }
