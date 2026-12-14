@@ -162,7 +162,8 @@ private:
     int preferredLayer=0, preferredTool=Canvas::Inspect;
     bool preferredVisibility[3]={true,true,true};
     void restoreTool();
-    QPushButton *saveButton, *backButton, *sourceBack, *external, *zoomText, *undoButton, *redoButton;
+    QPushButton *saveButton, *backButton, *jumpBack, *sourceBack, *external, *zoomText, *undoButton, *redoButton;
+    void updateBackActions();
     QStringList viewedScripts;
     QString localKey() const;
     QUndoStack edits;

@@ -144,9 +144,14 @@ private slots:
         QCOMPARE(script->textCursor().selectedText(),variable);
         QVERIFY(text->toolTip().contains(symbol));
         QVERIFY(script->toolTip().contains(symbol));
+        auto jump=ui.findChild<QPushButton*>("jumpBack");
+        QVERIFY(jump && jump->isVisible() && jump->isEnabled());
+        QVERIFY(jump->toolTip().contains("farm"));
+        QVERIFY(ui.findChild<QPushButton*>("sourceBack")->isEnabled());
         const auto shots=qEnvironmentVariable("FOMTMAP_SCREENSHOTS");
         if (!shots.isEmpty()) QVERIFY(ui.grab().save(shots+"/karen-map.png"));
-        ui.findChild<QPushButton*>("back")->click();
+        jump->click();
+        QVERIFY(!jump->isEnabled() && !ui.findChild<QPushButton*>("back")->isEnabled());
         QCOMPARE(maps->currentItem()->toolTip(1),QString("farm"));
         script->moveCursor(QTextCursor::End);
         script->insertPlainText("// pending");

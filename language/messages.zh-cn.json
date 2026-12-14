@@ -56,6 +56,8 @@
   "Game region": "基底语言",
   "Interface": "界面语言",
   "Back": "返回",
+  "Previous jump": "返回上次跳转",
+  "Previous script": "返回上个脚本",
   "Save": "保存",
   "Undo": "撤销",
   "Redo": "重做",

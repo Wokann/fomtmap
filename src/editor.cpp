@@ -759,7 +759,10 @@ QWidget *Editor::sourcePane()
     sourceTitle->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     sourceTitle->setTextInteractionFlags(Qt::TextSelectableByMouse);
     external = button("Open externally","external");
-    sourceBack = button("Back","sourceBack");
+    jumpBack = button("Previous jump","jumpBack");
+    jumpBack->setEnabled(false);
+    connect(jumpBack,&QPushButton::clicked,this,&Editor::back);
+    sourceBack = button("Previous script","sourceBack");
     sourceBack->setEnabled(false);
     auto close = button(""); close->setText("×"); bind(close,"Hide panel","toolTip");
     auto undock=button(""); undock->setText("◱"); bind(undock,"Float or dock","toolTip");
@@ -776,7 +779,7 @@ QWidget *Editor::sourcePane()
     scriptDock->setTitleBarWidget(titleBar);
     sourceTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     heading->addWidget(sourceTitle,1);
-    for (auto control:{sourceBack,external,expand,undock,close}) heading->addWidget(control);
+    for (auto control:{jumpBack,sourceBack,external,expand,undock,close}) heading->addWidget(control);
     connect(undock,&QPushButton::clicked,this,[this]{
         const bool floating=expandScript->isChecked() || !scriptDock->isFloating();
         setScriptExpanded(false);
@@ -1131,6 +1134,7 @@ void Editor::translate()
     localizationBox->setItemText(0,t("Follow region"));
     for (const auto &fn : translations) fn();
     updateGameNames();
+    updateBackActions();
     listScenes();
     updateFieldItems();
     if (project.map.name.isEmpty()) {
@@ -1231,7 +1235,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
     QStringList notices;
     for (const auto &place:prior)
         if (project.names.contains(place.map)) history.append(place);
-    backButton->setEnabled(!history.isEmpty());
+    updateBackActions();
     if (project.map.name==name) {
         search->setText(filter);
         if (!route.isEmpty()) {
@@ -1270,7 +1274,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
 
     if (reading) {
         viewedScripts=scriptHistory;
-        sourceBack->setEnabled(viewedScripts.size()>1);
+        updateBackActions();
 
         source=page?regional:mary;
         readSource();
@@ -1322,6 +1326,18 @@ bool Editor::navigate(const QString &name, bool remember,bool keepScript)
     return true;
 }
 
+void Editor::updateBackActions()
+{
+    const auto map=history.isEmpty()?QString():history.last().map;
+    for (auto button:{backButton,jumpBack}) {
+        button->setEnabled(!map.isEmpty());
+        button->setToolTip(map.isEmpty()?QString():gameNames.layout(map,t)+"  ·  "+map+"  (Alt+←)");
+    }
+    const bool previous=viewedScripts.size()>1;
+    sourceBack->setEnabled(previous);
+    sourceBack->setToolTip(previous?viewedScripts.at(viewedScripts.size()-2):QString());
+}
+
 void Editor::back()
 {
     if (history.isEmpty()) return;
@@ -1330,7 +1346,7 @@ void Editor::back()
     if (!navigate(place.map,false,keep)) return;
     history.removeLast();
     search->clear();
-    backButton->setEnabled(!history.isEmpty());
+    updateBackActions();
     if (!place.script.isEmpty() && project.scripts().contains(place.script)) {
         if (!keep) displayScript(place.script);
         activateSource(place.page?regional:mary);
@@ -1452,7 +1468,7 @@ void Editor::refresh(bool newProject,bool keepScript)
         activateSource(mary);
     }
     view->show();
-    backButton->setEnabled(!history.isEmpty());
+    updateBackActions();
     selectMap();
     updateMaps();
     mapTitle->setText(gameNames.layout(m.name,t));
@@ -1751,7 +1767,7 @@ void Editor::displayScript(const QString &symbol, bool remember)
     }
     if (!leaveSource()) return;
     if (remember && (viewedScripts.isEmpty() || viewedScripts.last()!=name)) viewedScripts.append(name);
-    sourceBack->setEnabled(viewedScripts.size()>1);
+    updateBackActions();
     scripts->setCurrentText(name);
     if (!autoScript) revealScript();
     source=mary;

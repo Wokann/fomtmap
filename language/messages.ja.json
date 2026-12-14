@@ -56,6 +56,8 @@
   "Game region": "ゲーム地域",
   "Interface": "表示言語",
   "Back": "戻る",
+  "Previous jump": "前の移動先",
+  "Previous script": "前のスクリプト",
   "Save": "保存",
   "Undo": "元に戻す",
   "Redo": "やり直す",
