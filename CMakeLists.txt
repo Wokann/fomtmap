@@ -9,6 +9,7 @@ if(MSVC)
 endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
 add_library(editor STATIC
+    src/fieldtable.cpp src/fieldtable.h
     src/actors.cpp src/actors.h src/scheduledate.h src/scheduleroute.cpp src/scheduleroute.h src/routeplayer.cpp src/routeplayer.h
     src/registration.cpp src/preferences.h
     src/scriptformat.h
