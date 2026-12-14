@@ -39,6 +39,7 @@ private slots:
         empty.set("zh-CN");
         QCOMPARE(empty.code(),QString("en"));
         QCOMPARE(empty("File"),QString("File"));
+        QCOMPARE(empty.mapName("custom_map"),QString("custom_map"));
         auto write=[&](QString name,QByteArray data) {
             QFile file(temp.filePath(name));
             QVERIFY(file.open(QIODevice::WriteOnly));
@@ -636,7 +637,7 @@ private slots:
         QCOMPARE(canvas->fieldMarkers().size(),12);
         QCOMPARE(season->checkedId(),3);
         auto maps=editor.findChild<QTreeWidget*>("layouts");
-        QVERIFY(maps->currentItem()->text(1).contains("winter"));
+        QVERIFY(maps->currentItem()->data(1,Qt::UserRole).toString().contains("winter"));
         for (const auto &marker:canvas->fieldMarkers()) QCOMPARE(marker.sprite.size(),marker.area.size());
         emit canvas->fieldClicked(QPoint(266,330));
         QVERIFY(info->text().contains("锤子") && info->text().contains("> 7"));
@@ -649,7 +650,7 @@ private slots:
         };
         shot("winter");
         season->button(0)->click();
-        QVERIFY(!maps->currentItem()->text(1).contains("winter"));
+        QVERIFY(!maps->currentItem()->data(1,Qt::UserRole).toString().contains("winter"));
         QSet<QString> scripts;
         for (const auto &marker:canvas->fieldMarkers()) {
             QCOMPARE(marker.sprite.size(),marker.area.size());
@@ -1264,7 +1265,7 @@ private slots:
         put("data/scripts/fomt_scripts.mary.h","mary_script_table {\n NULL,\n Start,\n VisitOrchard,\n};");
         reload->click();
         QCOMPARE(list->topLevelItemCount(),2);
-        QCOMPARE(list->currentItem()->text(1),QString("farm"));
+        QCOMPARE(list->currentItem()->data(1,Qt::UserRole).toString(),QString("farm"));
         QCOMPARE(scripts->count(),2);
         scripts->setCurrentText("Start");
         show->click();
@@ -1406,7 +1407,7 @@ private slots:
         reload->click();
         QCOMPARE(list->topLevelItemCount(),1);
         QCOMPARE(scripts->count(),1);
-        QCOMPARE(list->currentItem()->text(1),QString("farm"));
+        QCOMPARE(list->currentItem()->data(1,Qt::UserRole).toString(),QString("farm"));
         Project verify;
         verify.open(tmp.path(),"jp");
         verify.load("farm");
@@ -1510,6 +1511,20 @@ private slots:
             if (!dir.isEmpty()) QVERIFY(editor.grab().save(dir+'/'+name+".png"));
         };
         shot("farm");
+        auto layouts=editor.findChild<QTreeWidget*>("layouts");
+        auto query=editor.findChild<QLineEdit*>("filter");
+        auto rose=layouts->topLevelItem(2);
+        QCOMPARE(rose->text(1),QString("玫瑰广场"));
+        QCOMPARE(rose->toolTip(1),QString("rose_square"));
+        for (QString term:{"玫瑰","rose_square","Rose Square","02"}) {
+            query->setText(term);
+            QVERIFY(!rose->isHidden());
+            QVERIFY(layouts->topLevelItem(0)->isHidden());
+        }
+        query->clear();
+        lng->setCurrentIndex(lng->findData("de"));
+        QCOMPARE(rose->text(1),QString("Rosenplatz"));
+        lng->setCurrentIndex(lng->findData("zh_CN"));
         auto atlas=editor.findChild<Canvas*>("atlas");
         auto regional=editor.findChild<SourceEdit*>("regional");
         QVERIFY(atlas->isVisible() && regional->isVisible());

@@ -12,6 +12,7 @@ public:
     QString name(const QString &code) const { return names.value(code,code); }
     void set(const QString &code);
     QString operator()(const QString &key) const;
+    QString mapName(const QString &id) const;
     QString code() const { return current; }
 private:
     QString current;

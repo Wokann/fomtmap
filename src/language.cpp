@@ -71,6 +71,13 @@ void Language::set(const QString &code)
         QCoreApplication::installTranslator(&controls);
 }
 
+QString Language::mapName(const QString &id) const
+{
+    const auto key="map."+id;
+    const auto translated=(*this)(key);
+    return translated==key?id:translated;
+}
+
 QString Language::operator()(const QString &key) const
 {
     const auto translated=catalogs.value(current).value(key);

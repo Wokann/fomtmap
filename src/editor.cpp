@@ -1127,6 +1127,12 @@ void Editor::translate()
         status->setText(t("Open a FoMT source folder to begin."));
         return;
     }
+    for (int i=0;i<maps->topLevelItemCount();++i) {
+        auto item=maps->topLevelItem(i);
+        item->setText(1,t.mapName(item->data(1,Qt::UserRole).toString()));
+    }
+    mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+    updateMaps();
     updateEvents();
     issues->setText(t("Source checks")+" · "+number(project.warnings.size()));
     updateInfo(canvas->selected());
@@ -1402,7 +1408,7 @@ void Editor::refresh(bool newProject)
         search->clear();
         for (int i=0; i<project.names.size(); ++i) {
             QString name = project.names[i];
-            auto it = new QTreeWidgetItem(maps,{number(i).rightJustified(2,'0'),pretty(name)});
+            auto it = new QTreeWidgetItem(maps,{number(i).rightJustified(2,'0'),t.mapName(name)});
             it->setData(1,Qt::UserRole,name);
             it->setForeground(0,QColor("#759289"));
             it->setToolTip(1,name);
@@ -1431,7 +1437,7 @@ void Editor::refresh(bool newProject)
     backButton->setEnabled(!history.isEmpty());
     selectMap();
     updateMaps();
-    mapTitle->setText(pretty(m.name));
+    mapTitle->setText(t.mapName(m.name));
     mapTitle->setToolTip(m.name);
     sizeInfo->setText(number(m.width)+" × "+number(m.height));
     const auto componentScroll=scrollPos(sheet);
@@ -1690,7 +1696,9 @@ void Editor::updateMaps()
     updateNpcs();
     for (int i=0;i<maps->topLevelItemCount();++i) {
         auto it = maps->topLevelItem(i);
-        it->setHidden(tab==0 && !it->text(1).contains(key,Qt::CaseInsensitive) && !it->text(0).contains(key));
+        const auto id=it->data(1,Qt::UserRole).toString();
+        it->setHidden(tab==0 && !it->text(1).contains(key,Qt::CaseInsensitive)
+                      && !pretty(id).contains(key,Qt::CaseInsensitive) && !it->text(0).contains(key));
     }
 }
 
@@ -2240,7 +2248,7 @@ void Editor::listScenes()
     baseButton->setEnabled(previewing);
     describeScene();
     if (!project.map.name.isEmpty())
-        mapTitle->setText(pretty(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+        mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
 }
 
 void Editor::describeScene()
@@ -2294,7 +2302,7 @@ void Editor::previewScenes()
     editActions();
     atlas->setEnabled(!previewing);
     updateBrush();
-    mapTitle->setText(pretty(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+    mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
     updateEvents();
     updateInfo(canvas->selected());
     render();
