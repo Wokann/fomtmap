@@ -69,6 +69,8 @@ private slots:
     {
         QTemporaryFile pack(QCoreApplication::applicationDirPath()+"/language/test-XXXXXX.pt-br.json");
         QVERIFY(pack.open());
+        // Linux may keep temporary files anonymous until a name is requested.
+        QVERIFY(!pack.fileName().isEmpty());
         QVERIFY(pack.write(R"({"@name":"Português","File":"Arquivo"})")>0);
         pack.close();
         QTemporaryDir tmp;

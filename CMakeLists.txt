@@ -59,5 +59,8 @@ if(BUILD_TESTING)
         set_tests_properties(editor project PROPERTIES TIMEOUT 180)
         set_tests_properties(editor PROPERTIES ENVIRONMENT
             "QT_QPA_PLATFORM=offscreen;FOMT_SOURCE=${FOMT_SOURCE}")
+    else()
+        add_test(NAME catalogs COMMAND editor_test externalLanguages customLanguageMenu)
+        set_tests_properties(catalogs PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 60)
     endif()
 endif()
