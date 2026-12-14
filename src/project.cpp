@@ -1,7 +1,9 @@
 #include "project.h"
+#include "scriptformat.h"
 
 #include <QDir>
 #include <QFile>
+#include <QPainter>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -135,13 +137,28 @@ QString uncomment(QString data)
 }
 } // namespace
 
-void Project::open(const QString &folder, const QString &gameRegion)
+void Project::open(const QString &folder, const QString &gameRegion,const QString &localization)
 {
     Project next;
     next.root = QDir(folder).canonicalPath();
     next.region = gameRegion.toLower();
     if (next.root.isEmpty() || !QStringList{"jp", "us", "eu", "de"}.contains(next.region))
         fail("Invalid project directory or region");
+    // config.mk selects text/<LOCALIZATION>/script independently of LANGUAGE_CODE.
+    // Discover packs from their marker without executing project Makefiles.
+    const QDir text(next.root+"/text");
+    const QStringList base={"jp","us","eu","de"};
+    next.localizations=base;
+    for (const auto &name:text.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks,QDir::Name)) {
+        if (base.contains(name,Qt::CaseInsensitive) || name.contains(QRegularExpression("\\s"))) continue;
+        const auto dir=text.filePath(name);
+        if (QFileInfo(dir+"/localization.mk").isFile() && QFileInfo(dir+"/script").isDir()
+            && QFileInfo(dir+"/script").canonicalFilePath()==dir+"/script")
+            next.localizations.append(name);
+    }
+    next.localization=base.contains(localization.toLower())?localization.toLower():localization;
+    if (!next.localization.isEmpty() && !next.localizations.contains(next.localization))
+        fail("Unknown LOCALIZATION: "+localization);
     next.index();
     *this = std::move(next);
 }
@@ -166,6 +183,7 @@ void Project::index()
     const QRegularExpression includeTerrain(R"re(#include\s+"(data/maps/[\w./-]+\.inc)")re");
     const QRegularExpression references(R"re(\{\s*\{\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*(\w+)\s*,\s*(\w+))re");
     QSet<QString> terrainSymbols;
+    QMultiHash<QString,QString> triggers;
     const QRegularExpression grid(R"(\bu8\s+const\s+(\w+)\[)");
     for (auto it = includeTerrain.globalMatch(terrain); it.hasNext();) {
         const auto path = it.next().captured(1);
@@ -174,6 +192,7 @@ void Project::index()
             auto match = ref.next();
             for (int i : {1,2}) {
                 const auto token=match.captured(i);
+                triggers.insert(path,token);
                 if (token.front().isLetter() && token!="EventScript_None") terrainSymbols.insert(token);
             }
         }
@@ -213,6 +232,7 @@ void Project::index()
         item.terrain = terrainFiles.value(def.grid);
         if (item.terrain.isEmpty() && (def.grid != "nullptr" || def.attributes != "nullptr"))
             fail("Unresolved terrain: " + name);
+        item.outdoor=data[10]=="MAP_ENVIRONMENT_OUTDOOR_RULES";
         item.width = number(data[8]);
         item.height = number(data[9]);
         if (item.width <= 0 || item.height <= 0 || qint64(item.width) * item.height > 1024 * 1024)
@@ -221,24 +241,52 @@ void Project::index()
     }
     if (names.isEmpty())
         fail("No layouts found in src/map_data.cc");
+    for (const auto &name:names)
+        for (const auto &symbol:triggers.values(definitions.value(name).layout.terrain))
+            if (!firstTrigger.contains(symbol)) firstTrigger.insert(symbol,name);
     indexScripts(terrainSymbols.values());
+}
+
+QString Project::layoutForMap(QString token) const
+{
+    token.remove(QRegularExpression("^MAP_(?:DATA_)?"));
+    token=token.toLower();
+    if (names.contains(token)) return token;
+    static const QRegularExpression mine(R"(^(spring|lake)_mine_floor_(\d+)$)");
+    const auto floor=mine.match(token);
+    if (floor.hasMatch()) {
+        int n=floor.captured(2).toInt();
+        if (n>255) return {};
+        if (!n) token="mine_starting_floor";
+        else if (n==9 && floor.captured(1)=="lake") token="lake_mine_underground_lake";
+        else if (n%5==0) token="mine_floor_multiple_of_five";
+        else if (n%3==0) token="mine_floor_multiple_of_three";
+        else token="mine_standard_floor";
+    } else if (token.startsWith("mothers_hill_summit_")) token="mothers_hill_summit";
+    return names.contains(token)?token:QString();
 }
 
 void Project::indexScripts(const QStringList &terrainSymbols)
 {
     const QDir scriptsDir(resolve(root,"data/scripts"));
     const QRegularExpression def(R"(\bvoid\s+([a-zA-Z_]\w*)\s*\(\s*(?:void)?\s*\)\s*\{)");
-    const QRegularExpression inc(R"re(#include\s+"([\w./-]+\.mary\.h)")re");
-    const QRegularExpression call(R"(\bCallScript\s*\(\s*([a-zA-Z_]\w*)\s*\))");
+    const ScriptFormat format(root);
+    const QRegularExpression inc(R"re(#include\s+"([\w./-]+\.h)")re");
+    const QRegularExpression call("\\b"+format.jump+R"(\s*\(\s*([a-zA-Z_]\w*)\s*\))");
     const QRegularExpression literal(R"re("(?:\\.|[^"\\])*")re");
     QSet<QString> called;
-    for (const auto &file : scriptsDir.entryList({"*.mary.c"},QDir::Files,QDir::Name)) {
+    QHash<QString,QStringList> related;
+    auto add=[&](const QString &script,const QString &map){
+        if (!map.isEmpty() && names.contains(map) && !eventMaps[script].contains(map)) eventMaps[script]<<map;
+    };
+    for (const auto &file : scriptsDir.entryList({"*"+format.source},QDir::Files,QDir::Name)) {
         const auto relative = "data/scripts/"+file;
         auto body = uncomment(QString::fromUtf8(read(resolve(root,relative))));
         QStringList headers;
         for (auto it=inc.globalMatch(body);it.hasNext();) {
             const auto h=it.next().captured(1);
-            if (h=="fomt_scripts.mary.h" || h=="fomt_constants.mary.h" || h=="fomt_callables.mary.h")
+            if (h=="fomt_scripts"+format.header || h=="fomt_constants"+format.header ||
+                h=="fomt_callables"+format.header || h.startsWith("constants/"))
                 continue;
             headers.append(h);
         }
@@ -248,20 +296,111 @@ void Project::indexScripts(const QStringList &terrainSymbols)
             const auto symbol=match.captured(1);
             if (sources.contains(symbol)) fail("Ambiguous script: "+symbol);
             sources[symbol]=relative;
+            const auto nextFunction=def.match(body,match.capturedEnd());
+            const auto function=body.mid(match.capturedEnd(),nextFunction.hasMatch()?
+                nextFunction.capturedStart()-match.capturedEnd():-1);
+            static const QRegularExpression mapToken(R"(\bMAP_[A-Z0-9_]+\b)");
+            for (auto m=mapToken.globalMatch(function);m.hasNext();) add(symbol,layoutForMap(m.next().captured()));
+            for (auto c=call.globalMatch(function);c.hasNext();) {
+                const auto other=c.next().captured(1);
+                related[symbol]<<other;
+                related[other]<<symbol;
+            }
+            static const QRegularExpression change(R"(\bChangeMap\s*\(\s*MAP_(\w+))");
+            for (auto jump=change.globalMatch(function);jump.hasNext();) {
+                const auto target=layoutForMap(jump.next().captured(1));
+                if (names.contains(target) && !destinations[symbol].contains(target))
+                    destinations[symbol].append(target);
+            }
             lines[symbol]=int(QStringView(body).left(match.capturedStart()).count('\n'))+1;
-            scriptNames.append(symbol);
-            auto header=symbol+".mary.h";
+            if (!symbol.endsWith("_FomtmapUnused")) scriptNames.append(symbol);
+            auto header=symbol+format.header;
             if (!headers.contains(header) && headers.size()==1) header=headers.first();
             if (headers.contains(header)) {
-                const auto path="text/"+region+"/script/"+header;
-                if (QFileInfo::exists(root+'/'+path)) texts[symbol]=path;
+                const auto path="text/"+textDirectory()+"/script/"+header;
+                const QFileInfo info(root+'/'+path);
+                if (info.isFile() && info.canonicalFilePath()==root+'/'+path) texts[symbol]=path;
                 else warnings<<"Missing regional header: "+path;
             }
         }
         for (auto it=call.globalMatch(body);it.hasNext();) called.insert(it.next().captured(1));
     }
     scriptNames.sort();
-    const auto tablePath="data/scripts/fomt_scripts.mary.h";
+    for (const auto &symbol:scriptNames) add(symbol,firstTrigger.value(symbol));
+
+    // Native code also binds scripts to map patches, mine cells and fishing areas.
+    const QDir src(root+"/src");
+    QMultiHash<QString,QString> areas;
+    if (src.exists("fishing_area.cc")) {
+        auto body=uncomment(QString::fromUtf8(read(resolve(root,"src/fishing_area.cc"))));
+        const QRegularExpression area(R"(\{\s*(MAP_\w+),[^{}]+?\b(FISHING_AREA_\w+)\s*\})");
+        for (auto i=area.globalMatch(body);i.hasNext();) {
+            auto a=i.next();
+            areas.insert(a.captured(2),layoutForMap(a.captured(1)));
+        }
+    }
+    const QRegularExpression native(R"(\bEventScript_\w+\b)");
+    const QRegularExpression patch(R"(\bFieldRenderTileAttributes\s+const\s+(\w+)TerrainAttributes\s*\[\]\s*=\s*\{([^;]*)\};)");
+    const QList<QPair<QString,QString>> patchMaps={
+        {"gMapChurch","church"},{"gCoopLevel","farm"},{"gFarmHouseLevel","farm"},{"gBarnLevel","farm"},
+        {"gMapFarmhouse","farmhouse"},{"gFarmhouse","farmhouse"},{"gMapSupermarket","supermarket"},
+        {"gMapClinic","mineral_clinic_2f"},{"gMapInnBack","inn_1f"},{"gMapInnAnn","inn_back_room"},
+        {"gMapInnDoug","inn_back_room"},{"gMapInn2F","inn_2f"},{"gMapAjaWinery","aja_winery_2f"},
+        {"gMapSaibara","blacksmith"}};
+    const QRegularExpression branch(R"(\bcase\s+(\w+)\s*:\s*((?:(?!\b(?:case|default|break|return)\b)[\s\S])*))");
+    for (const auto &file:src.entryList({"*.cc","*.c"},QDir::Files)) {
+        const auto relative="src/"+file;
+        const auto raw=read(resolve(root,relative));
+        if (!raw.contains("EventScript_")) continue;
+        auto body=uncomment(QString::fromUtf8(raw)).replace(literal,QString());
+        if (file=="world_saved_map.cc") {
+            // Fixed field objects install their own interaction ID at runtime.
+            const QRegularExpression fixed(R"(case\s+FIELD_ITEM_(\w+)\s*:\s*fixed_tiles\s*=\s*true;((?:(?!case\s+FIELD_ITEM_)[\s\S])*?)interaction\s*=\s*(EventScript_\w+)\s*;)");
+            const QRegularExpression layout(R"(case\s+MAP_DATA_(\w+)\s*:)");
+            for (auto i=fixed.globalMatch(body);i.hasNext();) {
+                const auto m=i.next();
+                const auto block=m.captured(2);
+                if (block.contains("case FIELD_ITEM_")) continue;
+                fieldScripts[m.captured(1)]=m.captured(3);
+                for (auto j=layout.globalMatch(block);j.hasNext();) add(m.captured(3),j.next().captured(1).toLower());
+            }
+        }
+        int line=1,previous=0;
+        for (auto i=native.globalMatch(body);i.hasNext();) {
+            auto m=i.next();
+            if (!sources.contains(m.captured())) continue;
+            line+=QStringView(body).mid(previous,m.capturedStart()-previous).count('\n');
+            previous=m.capturedStart();
+            eventSites[m.captured()]<<relative+":"+QString::number(line);
+        }
+        for (auto i=patch.globalMatch(body);i.hasNext();) {
+            auto p=i.next();
+            for (const auto &binding:patchMaps) if (p.captured(1).startsWith(binding.first))
+                for (auto j=native.globalMatch(p.captured(2));j.hasNext();) add(j.next().captured(),binding.second);
+        }
+        for (auto i=branch.globalMatch(body);i.hasNext();) {
+            auto b=i.next();
+            auto key=b.captured(1);
+            auto locations=areas.values(key);
+            if (key.startsWith("MAP_")) locations<<layoutForMap(key);
+            if (key=="MINE_CELL_DOWN_LADDER" || key=="MINE_CELL_UP_LADDER")
+                locations<<"mine_starting_floor"<<"mine_standard_floor"<<"mine_floor_multiple_of_three"
+                         <<"mine_floor_multiple_of_five"<<"lake_mine_underground_lake";
+            if (locations.isEmpty()) continue;
+            for (auto j=native.globalMatch(b.captured(2));j.hasNext();) {
+                auto symbol=j.next().captured();
+                for (const auto &map:locations) add(symbol,map);
+            }
+        }
+    }
+    const auto direct=eventMaps;
+    for (const auto &symbol:scriptNames) if (direct.value(symbol).isEmpty()) {
+        QSet<QString> candidates;
+        for (const auto &other:related.value(symbol))
+            for (const auto &map:direct.value(other)) candidates.insert(map);
+        if (candidates.size()==1) add(symbol,*candidates.cbegin());
+    }
+    const auto tablePath=format.table;
     if (QFileInfo::exists(root+'/'+QString(tablePath))) {
         const auto body=uncomment(QString::fromUtf8(read(resolve(root,tablePath))));
         const QRegularExpression entry(R"((?:^|,|\n)\s*([a-zA-Z_]\w*)\s*(?=,|\s*\}))");
@@ -279,7 +418,7 @@ void Project::indexScripts(const QStringList &terrainSymbols)
     for (const auto &symbol : terrainSymbols)
         if (!sources.contains(symbol)) warnings<<"Missing terrain script: "+symbol;
     for (const auto &symbol : called)
-        if (!sources.contains(symbol)) warnings<<"Missing CallScript target: "+symbol;
+        if (!sources.contains(symbol)) warnings<<"Missing "+format.jump+" target: "+symbol;
     warnings.removeDuplicates();
     warnings.sort();
 }
@@ -387,7 +526,11 @@ void Project::readTerrain(const Definition &def)
                                script(m.captured(3)),script(m.captured(4))});
         pos = m.capturedEnd();
     }
+    savedAttributes=map.attributes.size();
+    appendAt=pos;
+    needsComma=data.at(pos-1)!=',';
     take(close);
+    if (originalTerrain.mid(table.capturedStart(),pos-table.capturedStart()).contains('#')) appendAt=-1;
     if (map.attributes.isEmpty() || map.attributes.size()>256) reject();
     QRegularExpression grid(R"(\bu8\s+const\s+)" + def.grid +
         R"(\s*\[\]\[(\d+)\]\s*ALIGN\(4\)\s*=\s*\{)");
@@ -415,7 +558,7 @@ void Project::paintTile(QImage &image, int x, int y, quint16 entry, int palette)
 {
     const int id = entry & 1023;
     const int bank = entry >> 12;
-    if (id == 1023 || id >= map.tileCount || !bank) return;
+    if (id == 1023 || id >= sheet.width()/8*(sheet.height()/8) || !bank) return;
     const int columns=sheet.width()/8;
     const int left = id % columns * 8;
     const int top = id / columns * 8;
@@ -430,7 +573,7 @@ void Project::paintTile(QImage &image, int x, int y, quint16 entry, int palette)
     }
 }
 
-QImage Project::render(int palette, int visibleMask) const
+QImage Project::render(int palette, int visibleMask, const QList<QPair<QPoint,QImage>> &sprites) const
 {
     if (palette < 0 || palette > 1 || sheet.isNull()) return {};
     QImage image(map.width*8,map.height*8,QImage::Format_ARGB32);
@@ -441,6 +584,10 @@ QImage Project::render(int palette, int visibleMask) const
         const auto &cells = map.cells[z];
         for (int i=0; i<cells.size(); ++i)
             paintTile(image, i%map.width*8, i/map.width*8, cells[i], palette);
+        if (z==1 && !sprites.isEmpty()) {
+            QPainter painter(&image);
+            for (const auto &sprite:sprites) painter.drawImage(sprite.first,sprite.second);
+        }
     }
     return image;
 }
@@ -453,6 +600,19 @@ QImage Project::atlas(int palette, int bank) const
     for (int i=0; i<map.tileCount; ++i)
         paintTile(image,i%16*8,i/16*8,quint16(i|(bank<<12)),palette);
     return image;
+}
+
+int Project::eventIndex(const Terrain &entry)
+{
+    for (int index=0;index<map.attributes.size();++index) {
+        const auto &item=map.attributes.at(index);
+        if (entry.blocked==item.blocked && entry.water==item.water &&
+            entry.step==item.step && entry.interact==item.interact) return index;
+    }
+    if (map.attributes.size()>=256 || appendAt<0 || gridTokens.isEmpty() || appendAt>=gridTokens.first().first)
+        return -1;
+    map.attributes.append(entry);
+    return map.attributes.size()-1;
 }
 
 void Project::save(int layer)
@@ -472,6 +632,20 @@ void Project::save(int layer)
             if (number(QString::fromLatin1(old.mid(start,len))) != n)
                 next.replace(start,len,QByteArray::number(n));
         }
+        int required=savedAttributes;
+        for (int index:map.grid) required=qMax(required,index+1);
+        if (required>savedAttributes) {
+            if (appendAt<0 || appendAt>=gridTokens.first().first) fail("Unsafe terrain table");
+            QByteArray rows=needsComma?",":"";
+            for (int index=savedAttributes;index<required;++index) {
+                const auto &attr=map.attributes.at(index);
+                rows+=old.contains("\r\n")?"\r\n":"\n";
+                rows+=QString("    { { %1, %2, %3, %4 } },")
+                    .arg(attr.blocked?"true":"false",attr.water?"true":"false",
+                         attr.step.isEmpty()?"0x0000":attr.step,attr.interact.isEmpty()?"0x0000":attr.interact).toLatin1();
+            }
+            next.insert(appendAt,rows);
+        }
     } else {
         const auto &entries = map.cells[layer];
         if (entries.size()*2 != old.size()) fail("Layer dimensions changed");
@@ -483,6 +657,10 @@ void Project::save(int layer)
     if (!file.open(QIODevice::WriteOnly) || file.write(next) != next.size() || !file.commit())
         fail(path + ": " + file.errorString());
     if (read(path) != next) fail("Read-back mismatch: " + relative);
-    if (layer == -1) readTerrain(definitions.constFind(map.name).value());
+    if (layer == -1) {
+        const auto attributes=map.attributes;
+        readTerrain(definitions.constFind(map.name).value());
+        if (attributes.size()>map.attributes.size()) map.attributes=attributes;
+    }
     else old = next;
 }

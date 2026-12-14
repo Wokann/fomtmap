@@ -56,6 +56,12 @@ Rule rule(const QString &token)
         {"TOWN_COTTAGE_EXTERIOR",{"Town cottage","Built","HasTownCottage()"}},
         {"TOWN_COTTAGE_EXTERIOR_WINTER",{"Town cottage","Built","HasTownCottage()"}}
     };
+    if (token.startsWith('g') && token.endsWith("Patch")) {
+        if (token=="gInn2FVanCounterPatch") return rules.value("INN_2F_VAN_COUNTER");
+        auto key=token.mid(1,token.size()-6);
+        key.replace(Regex("([a-z])([A-Z0-9])"),"\\1_\\2");
+        return rules.value(key.toUpper());
+    }
     return rules.value(token);
 }
 
@@ -137,9 +143,12 @@ Scenes Scenes::read(const Project &base)
     QHash<QString,QString> declarations;
     const Regex includePatch(R"re(#include\s+"(data/maps/[\w./-]+\.inc)")re");
     const Regex identifier(R"(/\*\s*FIELD_RENDER_PATCH_(\w+)\s*\*/)");
+    const Regex namedPatch(R"(\b(g\w+Patch)\s*=\s*\{)");
     for (auto it=includePatch.globalMatch(descriptors);it.hasNext();) {
         const auto path=it.next().captured(1);
         const auto fragment=text(path);
+        for (auto id=namedPatch.globalMatch(fragment);id.hasNext();)
+            declarations[id.next().captured(1)]=path;
         for (auto id=identifier.globalMatch(fragment);id.hasNext();)
             declarations[id.next().captured(1)]=path;
     }
@@ -160,8 +169,8 @@ Scenes Scenes::read(const Project &base)
         const bool named=token.startsWith("g");
         for (const auto &p:result.patches)
             if (p.symbol==token && p.area.topLeft()==QPoint(x,y)) return;
-        const auto file=named?QString("src/field_render_rect_descriptors.cc"):declarations.value(token);
-        const auto data=named?descriptors:text(file);
+        const auto file=declarations.value(token,named?QString("src/field_render_rect_descriptors.cc"):QString());
+        const auto data=file=="src/field_render_rect_descriptors.cc"?descriptors:text(file);
         const auto prefix=named?R"(\b)"+token+R"(\s*=\s*)":
             R"(/\*\s*FIELD_RENDER_PATCH_)"+token+R"(\s*\*/\s*)";
         Regex pattern(prefix + R"(\{\s*(\w+)\s*,\s*(\w+)\s*,\s*\{\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*\}\s*,\s*(\w+)\s*,\s*(\w+)(?:\[0\])?\s*,?\s*\})");
@@ -197,13 +206,14 @@ Scenes Scenes::read(const Project &base)
         add(token,state,worldPath,lineAt(world,m.capturedStart()),m.captured(3).toInt(),m.captured(4).toInt());
     }
     if (scope=="CHURCH") {
+        static const Regex namedDoor(R"(&(gChurch(Back|Confessional)DoorClosedPatch)\s*,\s*&(gChurch\2DoorOpenPatch)\s*,\s*(\w+),\s*(\w+))");
         static const Regex door(R"(FIELD_RENDER_PATCH_(CHURCH_(\w+)_DOOR_CLOSED)\],\s*&gFieldRenderRectDescriptors\[FIELD_RENDER_PATCH_(\w+_OPEN)\],\s*(\w+),\s*(\w+))");
-        for (auto it=door.globalMatch(doorData);it.hasNext();) {
+        for (const auto *pattern:{&door,&namedDoor}) for (auto it=pattern->globalMatch(doorData);it.hasNext();) {
             const auto m=it.next();
             for (int open : {0,1}) {
-                const auto name=m.captured(2)=="BACK"?"Back door":"Confessional";
+                const auto name=m.captured(2).toUpper()=="BACK"?"Back door":"Confessional";
                 const QString state=open?"Open":"Closed";
-                add(m.captured(open?3:1),{name,state,"DOOR_CHURCH_"+m.captured(2)+" = "+QString::number(open)},
+                add(m.captured(open?3:1),{name,state,"DOOR_CHURCH_"+m.captured(2).toUpper()+" = "+QString::number(open)},
                     "src/map_patch_flags.cc",lineAt(doorData,m.capturedStart()),
                     m.captured(4).toInt(nullptr,0),m.captured(5).toInt(nullptr,0));
             }

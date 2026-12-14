@@ -21,24 +21,51 @@ struct Layout {
     QVector<int> grid;
     QVector<quint16> cells[3];
     int tileCount = 0;
+    bool outdoor=false;
 };
 
 class Project {
 public:
-    QString root, region;
+    QString root, region, localization;
+    QStringList localizations;
+    QString textDirectory() const { return localization.isEmpty()?region:localization; }
     QStringList names;
     Layout map;
 
-    void open(const QString &folder, const QString &region);
+    void open(const QString &folder, const QString &region, const QString &localization = {});
     void load(const QString &name);
-    QImage render(int palette, int visibleMask = 7) const;
+    QImage render(int palette, int visibleMask = 7, const QList<QPair<QPoint,QImage>> &sprites={}) const;
     QImage atlas(int palette, int bank) const;
     QStringList users(const QString &relative) const;
     void save(int layer); // -1 selects the terrain grid.
     QString scriptPath(const QString &symbol) const;
     QString textPath(const QString &symbol) const;
     QStringList scripts() const;
+    struct Warp {
+        QString map,facing;
+        QPoint position;
+        bool door=false,horse=false;
+    };
+    QString eventBody(const Warp &warp) const;
+    QString newEvent(const QString &label,const Warp &warp);
+    void removeEvent(const QString &symbol);
+    void duplicateLayout(const QString &name);
+    static constexpr int mapCapacity=0x3c80;
+    QStringList extensionGroup() const;
+    QString extensionIssue(int width,int height) const;
+    bool hasExtensionGit() const;
+    void extendLayout(int width,int height,bool blocked=true,bool requireGit=false);
+    QSize extensionTarget(bool redo) const;
+    void restoreExtension(bool redo);
+    void removeLayout();
+    void applySeason(int season,int weather,const QImage &flower,const QImage &nightFlower);
+    QImage fieldTilemap(const QString &kind,QSize size,int palette) const;
+    QHash<QString,QString> fieldScripts;
     QStringList warnings;
+    QHash<QString,QStringList> destinations, eventMaps, eventSites;
+    QString layoutForMap(QString token) const;
+    QHash<QString,QString> firstTrigger;
+    int eventIndex(const Terrain &entry);
     int scriptLine(const QString &symbol) const { return lines.value(symbol,1); }
 
 private:
@@ -55,6 +82,9 @@ private:
     QVector<QRgb> colors[2];
     QByteArray originalLayers[3];
     QByteArray originalTerrain;
+    int savedAttributes=0;
+    qsizetype appendAt=-1;
+    bool needsComma=false;
     QVector<QPair<qsizetype, qsizetype>> gridTokens;
     void index();
     void readTerrain(const Definition &definition);
