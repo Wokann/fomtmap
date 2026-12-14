@@ -1,0 +1,102 @@
+name: Build fomtmap
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            target: windows-x64
+          - runner: ubuntu-24.04
+            target: ubuntu-24.04-x64
+          - runner: macos-15
+            target: macos-arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install MSYS2 and Qt
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-qt6-base
+            mingw-w64-x86_64-qt6-static
+
+      - name: Locate MinGW and static Qt
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          cygpath -w "$MINGW_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "QT_STATIC_ROOT=$(cygpath -m "$MINGW_PREFIX/qt6-static")" >> "$GITHUB_ENV"
+
+      - name: Install Ubuntu Qt
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build qt6-base-dev qt6-qpa-plugins
+
+      - name: Install macOS Qt
+        if: runner.os == 'macOS'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: clang_64
+
+      - name: Build and test without game assets
+        shell: bash
+        run: |
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build out --parallel 3
+          ctest --test-dir out --output-on-failure --no-tests=error
+
+      - name: Package standalone Windows executable and catalogs
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tools/build-single.ps1 -QtRoot $env:QT_STATIC_ROOT -Build (Join-Path $env:RUNNER_TEMP 'static-qt')
+          New-Item -ItemType Directory -Path artifacts | Out-Null
+          Copy-Item -Path build/fomtmap.exe,build/language -Destination artifacts -Recurse
+
+      - name: Package Ubuntu executable and catalogs
+        if: runner.os == 'Linux'
+        run: |
+          cmake --install out --prefix stage
+          mkdir artifacts
+          tar -C stage/bin -czf artifacts/fomtmap.tar.gz fomtmap language
+
+      - name: Deploy Qt frameworks and package macOS app
+        if: runner.os == 'macOS'
+        run: |
+          macdeployqt out/fomtmap.app -always-overwrite -codesign=-
+          mkdir artifacts
+          ditto -c -k --keepParent out/fomtmap.app artifacts/fomtmap.zip
+
+      - name: Upload package
+        uses: actions/upload-artifact@v7
+        with:
+          name: fomtmap-${{ matrix.target }}
+          path: artifacts/
+          if-no-files-found: error

@@ -132,6 +132,16 @@ Windows 版解压后保留 `fomtmap.exe` 旁边的 `language` 目录，直接打
 
 ## 构建与验证
 
+[GitHub Actions 工作流](.github/workflows/build.yml) 在推送到 `main`、提交到该分支的拉取请求、推送 `v*` 标签或手动触发时运行。三个平台分别上传构建产物，不包含游戏源码和资源。
+
+| 平台 | 下载后使用 |
+| --- | --- |
+| Windows x64 | 解压并保留 `language/`，运行 `fomtmap.exe`。 |
+| Ubuntu 24.04 x64 | 安装 `libqt6widgets6t64` 和 `qt6-qpa-plugins`，解开 `fomtmap.tar.gz` 后运行 `./fomtmap`。 |
+| macOS Apple Silicon | 解开 `fomtmap.zip`，运行 `fomtmap.app`。构建使用临时签名，未经过 Apple 公证。 |
+
+未指定游戏源码时，CTest 运行独立的语言包和菜单测试。首次配置时设置 `FOMT_SOURCE` 环境变量，或通过 CMake 的同名缓存变量指定游戏源码，即可运行完整回归。
+
 使用支持 C++17 的编译器、CMake 3.21+、Qt 6.4+ Core、Gui、Widgets。自动测试另需 Qt Test。Windows 实测 MSYS2 MinGW64、Qt 6.11.1、Ninja。示例使用系统临时目录。用环境变量 FOMT_SOURCE 指定游戏源码根目录。若 CMake 无法自动发现 Qt，可设置环境变量 CMAKE_PREFIX_PATH 指向 Qt 安装前缀。
 
 ```powershell
