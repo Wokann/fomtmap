@@ -9,6 +9,7 @@ if(MSVC)
 endif()
 find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets)
 add_library(editor STATIC
+    src/registration.cpp src/preferences.h
     src/scriptformat.h
     src/project.cpp src/project.h
     src/scenes.cpp src/scenes.h

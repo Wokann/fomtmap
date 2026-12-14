@@ -1,0 +1,732 @@
+#include "project.h"
+#include "scriptformat.h"
+#include "preferences.h"
+
+#include <QCryptographicHash>
+#include <QDirIterator>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
+#include <QProcess>
+#include <QStandardPaths>
+#include <QTemporaryFile>
+#include <functional>
+#include <stdexcept>
+
+namespace {
+[[noreturn]] void reject(const QString &message)
+{
+    throw std::runtime_error(message.toStdString());
+}
+
+QByteArray bytes(const QString &file)
+{
+    QFile input(file);
+    if (!input.open(QIODevice::ReadOnly)) reject(file);
+    auto data=input.readAll();
+    if (input.error()!=QFile::NoError) reject(file);
+    return data;
+}
+
+// Plan all edits before writing. Refuse stale files and verify the new index
+// before releasing the original bytes used for rollback.
+struct Changes {
+    QString root;
+    QMap<QString,QByteArray> old,next;
+    explicit Changes(QString root):root(root) {}
+    QByteArray &edit(const QString &path)
+    {
+        if (!old.contains(path)) {
+            if (QFileInfo(root+'/'+path).canonicalFilePath()!=root+'/'+path) reject(path);
+            old[path]=next[path]=bytes(root+'/'+path);
+        }
+        return next[path];
+    }
+    void create(const QString &path,const QByteArray &data)
+    {
+        QFileInfo dest(root+'/'+path);
+        if (dest.exists() || dest.isSymLink() || next.contains(path)) reject("Already exists: "+path);
+        next[path]=data;
+    }
+    void write(const QString &path,const QByteArray &data)
+    {
+        QSaveFile out(root+'/'+path);
+        if (!out.open(QIODevice::WriteOnly) || out.write(data)!=data.size() || !out.commit())
+            reject(path+": "+out.errorString());
+    }
+    void apply(Project &project,const QString &target,const std::function<void(const Project&)> &verify={})
+    {
+        QStringList written;
+        // Keep a recovery copy until all linked layouts have been read back.
+        QTemporaryFile recovery;
+        if (verify) {
+            const auto dir=QFileInfo(editorSettings().fileName()).absolutePath()+"/tmp";
+            if (!QDir().mkpath(dir)) reject(dir);
+            recovery.setFileTemplate(dir+"/resize-XXXXXX.json");
+            QJsonObject files;
+            for (auto it=old.cbegin();it!=old.cend();++it)
+                files.insert(it.key(),QString::fromLatin1(it.value().toBase64()));
+            const auto data=QJsonDocument(QJsonObject{{"project",root},{"files",files}}).toJson();
+            if (!recovery.open() || recovery.write(data)!=data.size() || !recovery.flush())
+                reject(dir+": "+recovery.errorString());
+            recovery.close();
+            if (bytes(recovery.fileName())!=data) reject(recovery.fileName());
+        }
+        try {
+            for (const auto &path:next.keys()) {
+                const QString file=root+'/'+path;
+                if (old.contains(path)) {
+                    if (QFileInfo(file).canonicalFilePath()!=file || bytes(file)!=old[path]) reject("Changed: "+path);
+                    write(path,next[path]);
+                    written.prepend(path);
+                } else {
+                    const auto parent=QFileInfo(file).absolutePath();
+                    if (QFileInfo(parent).canonicalFilePath()!=parent) reject(parent);
+                    QFile out(file);
+                    if (!out.open(QIODevice::NewOnly|QIODevice::WriteOnly)) reject(file);
+                    written.prepend(path);
+                    if (out.write(next[path])!=next[path].size() || !out.flush()) reject(file);
+                }
+                if (bytes(file)!=next[path]) reject(file);
+            }
+            Project result;
+            result.open(root,project.region,project.localization);
+            result.load(target);
+            if (verify) verify(result);
+            project=std::move(result);
+        } catch (...) {
+            QStringList failed;
+            for (const auto &path:written) {
+                try {
+                    if (old.contains(path)) write(path,old[path]);
+                    else if (!QFile::remove(root+'/'+path)) failed<<path;
+                } catch (...) { failed<<path; }
+            }
+            if (!failed.isEmpty()) {
+                if (verify) recovery.setAutoRemove(false);
+                reject("Rollback failed: "+failed.join(", ")+(verify?"\n"+recovery.fileName():QString()));
+            }
+            throw;
+        }
+    }
+};
+
+QByteArray newline(const QByteArray &data) { return data.contains("\r\n")?"\r\n":"\n"; }
+
+QStringList references(const QString &root,const QRegularExpression &pattern,const QStringList &skip)
+{
+    QStringList result;
+    for (QString dir:{"src","include","data","text"}) {
+        QDirIterator files(root+'/'+dir,{"*.c","*.cc","*.h","*.hh","*.inc","*.cpp","*.s"},QDir::Files,QDirIterator::Subdirectories);
+        while (files.hasNext()) {
+            const auto file=files.next();
+            if (skip.contains(file.mid(root.size()+1)) || QFileInfo(file).isSymLink()) continue;
+            const auto body=QString::fromUtf8(bytes(file));
+            auto m=pattern.match(body);
+            if (m.hasMatch()) result<<file.mid(root.size()+1)+":"+QString::number(1+body.left(m.capturedStart()).count('\n'));
+        }
+    }
+    return result;
+}
+
+const QStringList regions={"jp","us","eu","de"};
+}
+
+QString Project::eventBody(const Warp &warp) const
+{
+    const ScriptFormat format(root);
+    if (warp.map.isEmpty()) return format.modern ?
+        "    OpenTalkWindow();\n    ShowTalkMessage(%1);\n    CloseTalkWindow();\n" :
+        "    TalkOpen();\n    TalkMessage(%1);\n    TalkClose();\n";
+    if (!QStringList{"FACING_DOWN","FACING_UP","FACING_LEFT","FACING_RIGHT"}.contains(warp.facing) ||
+        !QRegularExpression("^MAP_[A-Z0-9_]+$").match(warp.map).hasMatch() || layoutForMap(warp.map).isEmpty())
+        reject("Unknown destination");
+    const auto xy=QString("X(%1), Y(%2)").arg(warp.position.x()).arg(warp.position.y());
+    QString result;
+    if (warp.door) result+=format.modern ? "    PlaySoundSequence(AUDIO_START, AUDIO_SFX_OPEN_DOOR);\n" :
+                                         "    PlaySong(AUDIO_START, AUDIO_SFX_OPEN_DOOR);\n";
+    result+="    FadeOutScreen(SCREEN_FADE_STYLE_BLACK_MOSAIC, SCREEN_FADE_SPEED_NORMAL);\n";
+    result+="    ChangeMap("+warp.map+", "+xy+");\n";
+    result+="    SetEntityPosition(ENTITY_PLAYER, "+xy+", "+warp.facing+");\n";
+    if (warp.horse) result+="    if (IsPlayerRidingHorse() == TRUE)\n    {\n"
+        "        SetEntityPosition(ENTITY_FARM_HORSE, "+xy+", "+warp.facing+");\n    }\n";
+    return result+"    FadeInScreen(SCREEN_FADE_STYLE_BLACK_MOSAIC, SCREEN_FADE_SPEED_NORMAL);\n";
+}
+
+QString Project::newEvent(const QString &label,const Warp &warp)
+{
+    if (label=="FomtmapUnused" || !QRegularExpression("^[a-zA-Z][a-zA-Z0-9_]{0,47}$").match(label).hasMatch())
+        reject("Invalid event name: "+label);
+    Changes changes(root);
+    const ScriptFormat format(root);
+    const auto tableFile=format.table;
+    auto &table=changes.edit(tableFile);
+    auto end=table.lastIndexOf("};");
+    if (end<0) reject(tableFile);
+    const auto body=QString::fromUtf8(table.left(end));
+    const QRegularExpression entry(R"(/\*\s*0x([0-9A-Fa-f]+)\s*\*/\s*EventScript_(\d+)\w*\s*,)");
+    int id=1;
+    qsizetype last=0;
+    for (auto it=entry.globalMatch(body);it.hasNext();) {
+        const auto match=it.next();
+        if (match.captured(1).toInt(nullptr,16)!=id || match.captured(2).toInt()!=id ||
+            (last && !body.mid(last,match.capturedStart()-last).trimmed().isEmpty())) reject(tableFile);
+        last=match.capturedEnd();
+        ++id;
+    }
+    if (!last || !body.mid(last).trimmed().isEmpty() || id>=65535) reject(tableFile);
+    const auto symbol=QString("EventScript_%1_%2").arg(id,4,10,QChar('0')).arg(label);
+    const auto text="gText_"+symbol.mid(12);
+    table.insert(end,"    /* 0x"+QByteArray::number(id,16).toUpper().rightJustified(4,'0')+
+                 " */ "+symbol.toLatin1()+","+newline(table));
+    const auto header=symbol+format.header;
+    if (!warp.map.isEmpty()) {
+        Project destination=*this;
+        destination.load(layoutForMap(warp.map));
+        if (!QRect(0,0,destination.map.width*8,destination.map.height*8).contains(warp.position) ||
+            !QRegularExpression("\\b"+warp.map+"\\s*=").match(QString::fromUtf8(bytes(ScriptFormat::constants(root,"maps")))).hasMatch())
+            reject("Invalid target");
+    } else for (const auto &region:localizations) {
+        auto content=QString(format.modern ? "const char %1[] =\n    \"...{Press}\";\n" :
+            "mary_text_table\n{\n    const char %1[] =\n        \"...{Press}\";\n};\n").arg(text);
+        changes.create("text/"+region+"/script/"+header,content.toUtf8());
+    }
+    QString script;
+    for (QString name:{"fomt_constants","fomt_callables","fomt_scripts"})
+        script+="#include \""+name+format.header+"\"\n";
+    if (warp.map.isEmpty()) script+="#include \""+header+"\"\n";
+    script+="\nvoid "+symbol+"(void)\n{\n"+eventBody(warp).replace("%1",text)+"}\n";
+    changes.create("data/scripts/"+symbol+format.source,script.toUtf8());
+    changes.apply(*this,map.name);
+    return symbol;
+}
+
+void Project::removeEvent(const QString &symbol)
+{
+    const auto match=QRegularExpression(R"(^EventScript_(\d+)(?:_\w+)?$)").match(symbol);
+    const auto path=sources.value(symbol);
+    const ScriptFormat format(root);
+    const auto tableFile=format.table;
+    if (!match.hasMatch() || path!="data/scripts/"+symbol+format.source || sources.values().count(path)!=1)
+        reject("Expected one event per file: "+symbol);
+    Changes changes(root);
+    auto &table=changes.edit(tableFile);
+    const auto token=symbol.toLatin1()+",";
+    if (table.count(token)!=1) reject(tableFile);
+    auto &script=changes.edit(path);
+    const QString reserved="EventScript_"+match.captured(1)+"_FomtmapUnused";
+    if (sources.contains(reserved)) reject(reserved);
+    const QRegularExpression ref("\\b"+symbol+"\\b");
+    auto refs=references(root,ref,{tableFile,path});
+    // A removed cell can leave an unused attribute in the dictionary. Keep
+    // attribute numbers stable, clearing only slots unused in every region.
+    const auto sites=refs;
+    for (const auto &site:sites) {
+        auto file=site.section(':',0,0);
+        if (!file.startsWith("data/maps/") || !file.endsWith(".inc")) continue;
+        bool found=false;
+        for (const auto &name:names) {
+            if (definitions.value(name).layout.terrain!=file) continue;
+            for (const auto &region:regions) {
+                Project check=*this;
+                check.region=region;
+                check.load(name);
+                for (int n:check.map.grid) {
+                    auto a=check.map.attributes.at(n);
+                    if (a.step==symbol || a.interact==symbol) reject("Still bound: "+name+" / "+region);
+                }
+            }
+            found=true;
+        }
+        if (!found) continue;
+        auto &terrain=changes.edit(file);
+        auto data=QString::fromLatin1(terrain);
+        if (data.count("FieldRenderTileAttributes const ")!=1 || data.contains('#')) continue;
+        data.replace(ref,"0x0000");
+        terrain=data.toLatin1();
+        refs.removeAll(site);
+    }
+    if (!refs.isEmpty()) reject("Referenced by:\n"+refs.join('\n'));
+    changes.create(path+".disabled",script);
+    script="void "+reserved.toLatin1()+"(void)\n{\n}\n";
+    table.replace(token,reserved.toLatin1()+",");
+    changes.apply(*this,map.name);
+}
+
+namespace {
+const QString dataFile="src/map_data.cc", enumFile="include/map_selection.h",
+    graphicsFile="src/graphics.c", terrainFile="src/map_terrain.cc", rulesFile="graphics_file_rules.mk";
+QByteArray checksum(const QByteArray &block)
+{
+    return QCryptographicHash::hash(block,QCryptographicHash::Sha256).toHex();
+}
+QByteArray marker(const QString &name,bool make)
+{
+    return (make?"# ":"// ")+QByteArray("fomtmap ")+name.toLatin1()+" ";
+}
+void insert(QByteArray &file,const QString &name,const QByteArray &where,QByteArray body,bool make=false)
+{
+    const auto pos=file.indexOf(where);
+    if (pos<0 || file.count(where)!=1) reject("Missing or ambiguous: "+where);
+    const auto mark=marker(name,make);
+    body.replace("\r\n","\n");
+    auto part=mark+checksum(body)+"\n"+body+mark+"end\n";
+    file.insert(pos,part.replace("\n",newline(file)));
+}
+}
+
+QStringList Project::extensionGroup() const
+{
+    if (map.name.isEmpty()) return {};
+    QStringList group{map.name};
+    for (int i=0;i<group.size();++i) {
+        const auto &layout=definitions.constFind(group[i])->layout;
+        for (const auto &file:layout.layers+QStringList{layout.terrain})
+            for (const auto &user:users(file))
+                if (!group.contains(user)) group.append(user);
+    }
+    return group;
+}
+
+QString Project::extensionIssue(int width,int height) const
+{
+    for (const auto &name:extensionGroup()) {
+        const auto &layout=definitions.constFind(name)->layout;
+        if (name=="farm" || name=="farm_winter") return "Farm terrain is fixed at 128 × 88 in the game.";
+        if (layout.terrain.isEmpty()) return "This map has no editable terrain grid.";
+        if (layout.width!=map.width || layout.height!=map.height) return "Shared layouts have different sizes.";
+    }
+    if (width<map.width || height<map.height || (width==map.width && height==map.height))
+        return "Increase width or height.";
+    // The 240x160 viewport copies 31 cells over 21 lines, including one
+    // extra row and column at the camera's bottom-right limit.
+    if (qint64(width)*(qint64(height)+1)+1>mapCapacity) return "Not enough space in the 15,488-tile buffer including viewport margins.";
+    return {};
+}
+
+namespace {
+void changeGridDeclaration(QByteArray &data,const QString &name,const QString &grid,int oldWidth,int width)
+{
+    const QRegularExpression declaration(R"(\bextern\s+u8\s+const\s+)"+grid+R"(\s*\[\]\[(\d+)\]\s*;)");
+    auto it=declaration.globalMatch(QString::fromLatin1(data));
+    if (!it.hasNext()) reject("Missing terrain declaration: "+grid);
+    auto m=it.next();
+    if (it.hasNext() || m.captured(1).toInt()!=oldWidth) reject("Unexpected terrain declaration: "+grid);
+    // Duplicated layouts keep checksummed declaration blocks in both C++ files.
+    const auto mark=marker(name,false);
+    const auto start=data.lastIndexOf(mark,m.capturedStart());
+    const auto begin=data.indexOf('\n',start)+1;
+    const auto end=data.indexOf(mark+"end",begin);
+    if (start>=0 && (begin<=0 || end<m.capturedEnd() ||
+        checksum(data.mid(begin,end-begin).replace("\r\n","\n"))!=data.mid(start+mark.size(),64)))
+        reject("Modified registration: "+name);
+    data.replace(m.capturedStart(1),m.capturedLength(1),QByteArray::number(width));
+    if (start>=0) {
+        const auto body=data.mid(begin,data.indexOf(mark+"end",begin)-begin);
+        data.replace(start+mark.size(),64,checksum(QByteArray(body).replace("\r\n","\n")));
+    }
+}
+
+void growGrid(QByteArray &data,const QString &symbol,int oldWidth,int oldHeight,int width,int height,int fill)
+{
+    const auto text=QString::fromLatin1(data);
+    const QRegularExpression grid(R"(\bu8\s+const\s+)"+symbol+
+        R"(\s*\[\]\[(\d+)\]\s*ALIGN\(4\)\s*=\s*\{([^;]+?)\}\s*;)");
+    const QRegularExpression row(R"(\{\s*\d+(?:\s*,\s*\d+)*\s*\})");
+    const auto value=QByteArray::number(fill);
+    const auto extra=(", "+value).repeated(width-oldWidth);
+    const auto newRow="    { "+value+(", "+value).repeated(width-1)+" },"+newline(data);
+    // Edit all regional definitions in reverse byte order. Keep the attribute
+    // dictionary and existing cell text, including each region's distinct rows.
+    QList<QRegularExpressionMatch> matches;
+    for (auto it=grid.globalMatch(text);it.hasNext();) matches.prepend(it.next());
+    if (matches.isEmpty()) reject(symbol);
+    for (const auto &m:matches) {
+        auto body=m.captured(2);
+        if (m.captured(1).toInt()!=oldWidth || body.contains(QRegularExpression(R"([^\s{},0-9])")))
+            reject("Unexpected terrain format: "+symbol);
+        QList<int> ends;
+        for (auto it=row.globalMatch(body);it.hasNext();) {
+            auto line=it.next();
+            if (line.captured().count(',')!=oldWidth-1) reject(symbol);
+            int pos=line.capturedEnd()-1;
+            while (body[pos-1].isSpace()) --pos;
+            ends.prepend(pos);
+        }
+        if (ends.size()!=oldHeight) reject(symbol);
+        if (height>oldHeight) {
+            if (!body.trimmed().endsWith(',')) body.insert(body.lastIndexOf('}')+1,',');
+            if (!body.endsWith('\n')) body+=QString::fromLatin1(newline(data));
+            body+=QString::fromLatin1(newRow.repeated(height-oldHeight));
+        }
+        for (int pos:ends) body.insert(pos,QString::fromLatin1(extra));
+        data.replace(m.capturedStart(2),m.capturedLength(2),body.toLatin1());
+        data.replace(m.capturedStart(1),m.capturedLength(1),QByteArray::number(width));
+    }
+}
+}
+
+namespace {
+// Git stores exact byte images. Never stage, stash or check out project files:
+// clean filters and autocrlf would otherwise change uncommitted work.
+QByteArray gitCommand(const QString &root,QStringList args,const QByteArray &input={})
+{
+    const auto git=QStandardPaths::findExecutable("git");
+    if (git.isEmpty()) reject("Git unavailable");
+    QProcess proc;
+    auto env=QProcessEnvironment::systemEnvironment();
+    for (const auto &key:env.keys())
+        if (key.startsWith("GIT_")) env.remove(key);
+    env.insert("GIT_TERMINAL_PROMPT","0");
+    proc.setProcessEnvironment(env);
+    proc.setWorkingDirectory(root);
+    args.prepend("--no-replace-objects");
+    proc.start(git,args);
+    if (!proc.waitForStarted(5000)) reject("Git unavailable");
+    if (!input.isEmpty() && proc.write(input)!=input.size()) reject("Git backup failed");
+    proc.closeWriteChannel();
+    if (!proc.waitForFinished(20000) || proc.exitStatus()!=QProcess::NormalExit || proc.exitCode()!=0)
+        reject("Git: "+QString::fromUtf8(proc.readAllStandardError()).trimmed());
+    return proc.readAllStandardOutput();
+}
+
+QString historyKey(const Project &p)
+{
+    auto names=p.extensionGroup();
+    names.sort();
+    return "expansion/"+checksum((p.root+'\n'+names.join('\n')).toUtf8());
+}
+
+QString dimension(int w,int h) { return QString::number(w)+"x"+QString::number(h); }
+
+QString gitContext(const Project &p)
+{
+    // symbolic-ref also works for a new repository with no commits yet.
+    QByteArray head;
+    try { head=gitCommand(p.root,{"symbolic-ref","--quiet","HEAD"}); }
+    catch (const std::exception &) { head=gitCommand(p.root,{"rev-parse","--verify","HEAD"}); }
+    return QString::fromLatin1(checksum(gitCommand(p.root,{"rev-parse","--absolute-git-dir"})+head));
+}
+
+QString backupRef(const QString &object)
+{
+    static const QRegularExpression oid("^(?:[0-9a-f]{40}|[0-9a-f]{64})$");
+    if (!oid.match(object).hasMatch()) reject("Invalid Git backup");
+    return "refs/fomtmap/expansions/"+object;
+}
+
+struct ExpansionHistory {
+    QString key;
+    QByteArray original;
+    QJsonArray records;
+    int cursor;
+    explicit ExpansionHistory(const Project &p):key(historyKey(p))
+    {
+        original=editorSettings().value(key).toByteArray();
+        const auto json=QJsonDocument::fromJson(original).object();
+        records=json["records"].toArray();
+        cursor=json["cursor"].toInt();
+    }
+    QJsonObject record(bool redo) const
+    {
+        const int index=redo?cursor:cursor-1;
+        return index>=0 && index<records.size()?records.at(index).toObject():QJsonObject();
+    }
+    void save() const
+    {
+        auto settings=editorSettings();
+        settings.sync();
+        if (settings.value(key).toByteArray()!=original) reject("Expansion history changed");
+        const auto bytes=QJsonDocument(QJsonObject{{"records",records},{"cursor",cursor}}).toJson(QJsonDocument::Compact);
+        settings.setValue(key,bytes);
+        settings.sync();
+        if (settings.status()!=QSettings::NoError) {
+            settings.setValue(key,original);
+            reject("Cannot save expansion history");
+        }
+    }
+    void snapshot(const Project &p,const Changes &edits,int width,int height)
+    {
+        QJsonObject files;
+        for (auto it=edits.old.cbegin();it!=edits.old.cend();++it) {
+            const auto after=edits.next.value(it.key());
+            if (after==it.value()) continue;
+            files.insert(it.key(),QJsonArray{QString::fromLatin1(it.value().toBase64()),
+                                             QString::fromLatin1(after.toBase64())});
+        }
+        const auto data=QJsonDocument(files).toJson(QJsonDocument::Compact);
+        const auto object=QString::fromLatin1(gitCommand(p.root,{"hash-object","-w","--stdin"},data).trimmed());
+        const auto ref=backupRef(object);
+        gitCommand(p.root,{"update-ref","--no-deref",ref,object});
+        if (gitCommand(p.root,{"cat-file","blob",ref})!=data) reject("Git backup failed");
+        if (cursor<0 || cursor>records.size()) reject("Invalid expansion history");
+        while (records.size()>cursor) records.removeLast();
+        records.append(QJsonObject{{"object",object},{"sha256",QString::fromLatin1(checksum(data))},
+            {"context",gitContext(p)},{"before",dimension(p.map.width,p.map.height)},{"after",dimension(width,height)}});
+        ++cursor;
+    }
+};
+}
+
+bool Project::hasExtensionGit() const
+{
+    if (root.isEmpty()) return false;
+    try { return gitCommand(root,{"rev-parse","--is-inside-work-tree"}).trimmed()=="true"; }
+    catch (const std::exception &) { return false; }
+}
+
+QSize Project::extensionTarget(bool redo) const
+{
+    if (map.name.isEmpty()) return {};
+    const auto entry=ExpansionHistory(*this).record(redo);
+    if (entry[redo?"before":"after"].toString()!=dimension(map.width,map.height)) return {};
+    const auto size=entry[redo?"after":"before"].toString().split('x');
+    return {size.value(0).toInt(),size.value(1).toInt()};
+}
+
+void Project::restoreExtension(bool redo)
+{
+    const auto target=extensionTarget(redo);
+    if (target.isEmpty() || !hasExtensionGit()) reject("Git backup unavailable");
+    ExpansionHistory history(*this);
+    const auto record=history.record(redo);
+    if (record["context"].toString()!=gitContext(*this)) reject("Git branch changed");
+    const auto object=record["object"].toString();
+    const auto data=gitCommand(root,{"cat-file","blob",backupRef(object)});
+    if (QString::fromLatin1(checksum(data))!=record["sha256"].toString()) reject("Git backup mismatch");
+    const auto files=QJsonDocument::fromJson(data).object();
+    if (files.isEmpty()) reject("Invalid Git backup");
+    Changes edits(root);
+    const auto group=extensionGroup();
+    QSet<QString> allowed{dataFile,terrainFile,"include/map_terrain.hh"};
+    for (const auto &name:group) {
+        const auto &layout=definitions.constFind(name)->layout;
+        allowed.insert("data/maps/"+name+"/layout.inc");
+        allowed.insert(layout.terrain);
+        for (const auto &layer:layout.layers) allowed.insert(layer);
+    }
+    QStringList conflicts;
+    for (auto it=files.begin();it!=files.end();++it) {
+        const auto path=it.key();
+        const auto pair=it.value().toArray();
+        if (!allowed.contains(path) || pair.size()!=2) reject("Invalid Git backup");
+        auto &dest=edits.edit(path);
+        if (dest!=QByteArray::fromBase64(pair.at(redo?0:1).toString().toLatin1())) conflicts<<path;
+        dest=QByteArray::fromBase64(pair.at(redo?1:0).toString().toLatin1());
+    }
+    if (!conflicts.isEmpty()) reject("Changed on disk:\n"+conflicts.join('\n'));
+    const QString current=map.name;
+    Project disk;
+    disk.open(root,region,localization);
+    disk.load(current);
+    if (disk.extensionGroup()!=group) reject("Linked layouts changed");
+    edits.apply(*this,current,[&](const Project &result){
+        Project check=result;
+        for (const auto &name:group) {
+            check.load(name);
+            if (QSize(check.map.width,check.map.height)!=target) reject("Restored size mismatch");
+        }
+        history.cursor+=redo?1:-1;
+        history.save();
+    });
+}
+
+void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
+{
+    const auto issue=extensionIssue(width,height);
+    if (!issue.isEmpty() || map.name.isEmpty()) reject(issue);
+    const auto group=extensionGroup();
+    Project disk;
+    disk.open(root,region,localization);
+    disk.load(map.name);
+    if (disk.extensionGroup()!=group || disk.originalTerrain!=originalTerrain ||
+        map.grid!=disk.map.grid || map.attributes.size()!=disk.map.attributes.size())
+        reject("Layout changed. Rescan before extending.");
+    const int w=map.width,h=map.height;
+    Changes edits(root);
+    QSet<QString> done;
+    QHash<QString,int> fills;
+    for (const auto &name:group) {
+        disk.load(name);
+        const auto &old=definitions.constFind(name)->layout;
+        const auto &layout=disk.map;
+        if (layout.width!=w || layout.height!=h || layout.layers!=old.layers || layout.terrain!=old.terrain)
+            reject("Layout changed: "+name);
+        auto &data=edits.edit("data/maps/"+name+"/layout.inc");
+        QRegularExpression tokens(R"([^\s{},]+)");
+        auto it=tokens.globalMatch(QString::fromLatin1(data));
+        for (int i=0;i<8;++i) it.next();
+        const auto x=it.next(),y=it.next();
+        if (!y.hasMatch() || x.captured().toInt(nullptr,0)!=w || y.captured().toInt(nullptr,0)!=h)
+            reject("Layout size mismatch: "+name);
+        auto size=[](int n){return "0x"+QByteArray::number(n,16).rightJustified(4,'0').toUpper();};
+        data.replace(y.capturedStart(),y.capturedLength(),size(height));
+        data.replace(x.capturedStart(),x.capturedLength(),size(width));
+        for (int z=0;z<3;++z) {
+            const auto file=layout.layers[z];
+            if (file.isEmpty() || done.contains(file)) continue;
+            auto &layer=edits.edit(file);
+            if (layer!=disk.originalLayers[z] || (name==map.name && (layer!=originalLayers[z] || map.cells[z]!=layout.cells[z])))
+                reject("Layer changed: "+file);
+            const auto blank=QByteArray::fromHex("ff03");
+            QByteArray expanded;
+            expanded.reserve(width*height*2);
+            for (int row=0;row<h;++row) {
+                expanded.append(layer.constData()+row*w*2,w*2);
+                expanded+=blank.repeated(width-w);
+            }
+            expanded+=blank.repeated(width*(height-h));
+            layer=expanded;
+            done.insert(file);
+        }
+        const auto &symbol=disk.definitions.constFind(name)->grid;
+        if (done.contains(symbol)) continue;
+        const int fill=disk.eventIndex({blocked,false,{},{}});
+        if (fill<0) reject("Cannot extend terrain table");
+        fills.insert(symbol,fill);
+        auto &terrain=edits.edit(layout.terrain);
+        if (terrain!=disk.originalTerrain) reject("Terrain changed: "+layout.terrain);
+        if (fill>=disk.savedAttributes)
+            terrain.insert(disk.appendAt,(disk.needsComma?QByteArray(","):QByteArray())+newline(terrain)+
+                "    { { "+(blocked?"true":"false")+", false, 0x0000, 0x0000 } },");
+        growGrid(terrain,symbol,w,h,width,height,fill);
+        if (w!=width) {
+            const QStringList files=symbol.startsWith("gFomtmap_")?QStringList{dataFile,terrainFile}:
+                QStringList{"include/map_terrain.hh"};
+            for (const auto &file:files) changeGridDeclaration(edits.edit(file),name,symbol,w,width);
+        }
+        done.insert(symbol);
+    }
+    const auto name=map.name;
+    const bool backup=requireGit || hasExtensionGit();
+    ExpansionHistory history(*this);
+    if (backup) history.snapshot(*this,edits,width,height);
+    edits.apply(*this,name,[&](const Project &result){
+        Project check=result;
+        for (const auto &id:group) {
+            for (const QString code:{"jp","us","eu","de"}) {
+                check.region=code;
+                check.load(id);
+                const auto &out=check.map;
+                const int fill=fills.value(check.definitions.constFind(id)->grid,-1);
+                if (out.width!=width || out.height!=height || out.grid.last()!=fill) reject(id);
+                const auto &attr=out.attributes.at(fill);
+                if (attr.blocked!=blocked || attr.water || !attr.interact.isEmpty() || !attr.step.isEmpty()) reject(id);
+            }
+        }
+        if (backup) history.save();
+    });
+}
+
+void Project::duplicateLayout(const QString &name)
+{
+    if (!QRegularExpression("^[a-z][a-z0-9]*(_[a-z0-9]+)*$").match(name).hasMatch() ||
+        name.size()>40 || names.contains(name) || name=="count") reject("Invalid layout name: "+name);
+    Changes changes(root);
+    const auto data="data/maps/"+name, graphics="graphics/maps/"+name;
+    const auto stem="gFomtmap_"+name.toLatin1()+"_";
+    auto &maps=changes.edit(dataFile);
+    auto &ids=changes.edit(enumFile);
+    auto &images=changes.edit(graphicsFile);
+    auto &rules=changes.edit(rulesFile);
+    auto &terrain=changes.edit(terrainFile);
+    const auto id="MAP_DATA_"+name.toUpper().toLatin1();
+    if (ids.contains(id+",") || ids.contains(id+" ") || images.contains(stem)) reject(name);
+    auto layout=bytes(root+"/data/maps/"+map.name+"/layout.inc");
+    const auto fields=QString::fromLatin1(layout).split(QRegularExpression("[\\s{},]+"),Qt::SkipEmptyParts);
+    if (fields.size()!=14) reject("Invalid layout");
+    auto substitute=[&](int index,QByteArray replacement){
+        const auto original=fields.at(index).toLatin1();
+        if (layout.count(original)!=1) reject("Shared or ambiguous symbol: "+original);
+        layout.replace(original,replacement);
+    };
+    QByteArray declarations,resources,codecs;
+    for (int i=0;i<3;++i) {
+        const auto layer=map.layers.at(i);
+        if (layer.isEmpty()) continue;
+        const auto symbol=stem+"Layer"+QByteArray::number(i)+"Lz";
+        const auto path=graphics+"/layer_"+QString::number(i)+".map";
+        substitute(3+i,symbol);
+        changes.create(path,bytes(root+'/'+layer));
+        declarations+="extern u8 const "+symbol+"[];\n";
+        resources+="const u8 "+symbol+"[] = INCBIN_U8(\""+path.toLatin1()+".lz\");\n";
+        const auto target=layer.mid(14).toLatin1()+".lz: FOMT_LZ_ENCODE :=";
+        QByteArray rule;
+        for (const auto &line:rules.split('\n'))
+            if (line.startsWith("$(MAP_DATA_SOURCE_DIR)/"+target) || line.startsWith("graphics/maps/"+target))
+                rule=line.mid(line.indexOf(": FOMT_LZ_ENCODE")).trimmed();
+        if (rule.isEmpty()) reject("Missing compression rule: "+layer);
+        codecs+=path.toLatin1()+".lz"+rule+"\n";
+    }
+    if (resources.isEmpty()) reject("Missing layers");
+    if (!map.terrain.isEmpty()) {
+        auto body=bytes(root+'/'+map.terrain);
+        if (body.count("FieldRenderTileAttributes const ")!=1 || body.count("u8 const ")!=1)
+            reject("Expected one terrain grid");
+        const auto attrs=stem+"Attributes",grid=stem+"Grid";
+        body.replace(fields[6].toLatin1(),attrs);
+        body.replace(fields[7].toLatin1(),grid);
+        substitute(6,attrs);
+        substitute(7,grid);
+        changes.create(data+"/terrain.inc",body);
+        const auto decl="extern FieldRenderTileAttributes const "+attrs+"[];\nextern u8 const "+grid+
+            "[]["+QByteArray::number(map.width)+"];\n";
+        declarations+=decl;
+        insert(terrain,name,"#include \"data/maps/farm/terrain.inc\"",
+               "extern \"C\" {\n"+decl+"#include \""+data.toLatin1()+"/terrain.inc\"\n}\n");
+    }
+    changes.create(data+"/layout.inc",layout);
+    insert(maps,name,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
+    const auto last="#include \"data/maps/"+names.last().toLatin1()+"/layout.inc\"";
+    const int close=maps.indexOf("};",maps.indexOf(last));
+    if (!maps.contains(last) || close<0) reject(dataFile);
+    auto tail=maps.mid(close);
+    insert(maps,name,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
+    insert(ids,name,"    MAP_DATA_COUNT,","    "+id+" = "+QByteArray::number(names.size())+",\n");
+    insert(images,name,"#include \"graphics/archives/navigation_arrow/navigation_arrow.c\"",resources);
+    insert(rules,name,"%.lz: % $(FOMT_LZ_TOOL)",codecs,true);
+    QStringList created;
+    try {
+        for (const auto &dir:{data,graphics}) {
+            QDir parent(QFileInfo(root+'/'+dir).absolutePath());
+            if (parent.canonicalPath()!=parent.absolutePath() || !parent.mkdir(name)) reject(dir);
+            created<<dir;
+        }
+        changes.apply(*this,name);
+    } catch (...) {
+        for (const auto &dir:created) QDir(root).rmdir(dir);
+        throw;
+    }
+}
+
+void Project::removeLayout()
+{
+    const auto name=map.name;
+    if (names.size()<2 || names.last()!=name || !QRegularExpression("^[a-z][a-z0-9_]*$").match(name).hasMatch())
+        reject("Only the last added layout can be removed");
+    Changes changes(root);
+    QStringList files={dataFile,enumFile,graphicsFile,rulesFile};
+    if (!map.terrain.isEmpty()) files<<terrainFile;
+    QRegularExpression ref("\\bMAP_DATA_"+name.toUpper()+"\\b|\\bgFomtmap_"+name+"_|(?:data|graphics)/maps/"+name+"/");
+    for (const auto &file:files) {
+        auto &body=changes.edit(file);
+        const auto mark=marker(name,file==rulesFile);
+        for (int n=file==dataFile?2:1;n;--n) {
+            const auto start=body.indexOf(mark);
+            const auto begin=body.indexOf('\n',start)+1;
+            const auto end=body.indexOf(mark+"end",begin);
+            const auto stop=body.indexOf('\n',end)+1;
+            if (start<0 || begin<=0 || end<begin || stop<=end ||
+                checksum(body.mid(begin,end-begin).replace("\r\n","\n"))!=body.mid(start+mark.size(),64))
+                reject("Not an intact editor registration: "+file);
+            body.remove(start,stop-start);
+        }
+        if (ref.match(QString::fromUtf8(body)).hasMatch()) reject("Still referenced: "+file);
+    }
+    files<<"data/maps/"+name+"/layout.inc"<<"data/maps/"+name+"/terrain.inc";
+    auto refs=references(root,ref,files);
+    if (!refs.isEmpty()) reject("Referenced by:\n"+refs.join('\n'));
+    changes.apply(*this,names.at(names.size()-2));
+}
