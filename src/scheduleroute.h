@@ -1,0 +1,51 @@
+#pragma once
+
+#include <QMap>
+#include <QPolygon>
+#include <QStringList>
+
+class ScheduleRoute {
+public:
+    bool load(const QString &fileName,int index,const QByteArray &digest,const QPolygon &expected);
+    static ScheduleRoute forPreview(QPoint origin,bool speed,const QString &points);
+    QPolygon path() const;
+    void move(int node,QPoint position);
+    QByteArray revised() const;
+    QString preview(int minute,int node,int &highlight) const;
+    bool save();
+    bool changed() const { return revised()!=original; }
+    bool insert(int after,QPoint target);
+    bool remove(int node);
+    bool canResize() const { return headerOffset>=0; }
+    bool canRemove(int node) const { return canResize() && node>0 && node<=steps.size() && (!initialCount || steps.size()>1); }
+    bool resized() const { return steps.size()!=initialCount; }
+    QString headerName() const;
+    QByteArray revisedHeader() const;
+    QString detail(int node) const;
+    bool speed=false;
+    int parameter(int node) const { return steps.at(node-1).parameter; }
+    void setParameter(int node,int value);
+    int waitFrames(int node) const { return node && speed?steps.at(node-1).wait:0; }
+    int waitFacing(int node) const { return node && speed?steps.at(node-1).facing:0; }
+    void setWait(int node,int frames,int facing);
+    int travelFrames(int node,int distance) const;
+    qint64 duration() const;
+    struct Frame { int node=0, facing=0, left=0; bool waiting=false; QPointF position; };
+    Frame frameAt(qint64 current) const;
+    bool controls(int node,bool vertical) const;
+    QStringList references;
+private:
+    struct Step { int coord,parameter,wait,facing; bool vertical; };
+    QVector<Step> steps;
+    QMap<int,QStringList> entrySources;
+    int payloadIndex=0;
+    bool numericFlags=false;
+    QPoint start;
+    QString file,header;
+    QByteArray original,declaration,pointName,objectName;
+    int initialCount=0,headerOffset=-1,headerLength=0;
+    int coordOffset=0,coordLength=0;
+    int rowBegin=0,rowEnd=0,pointsBegin=0,pointsEnd=0;
+    QByteArray payloadLine() const;
+    QByteArray pointLine(const Step &step) const;
+};
