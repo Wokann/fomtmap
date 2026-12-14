@@ -668,7 +668,7 @@ void Editor::loadRoutes()
             auto clock=[](int minute){return QTime(6,0).addSecs(minute*60).toString("HH:mm");};
             for (auto time=times.cbegin();time!=times.cend();++time) {
                 auto title=clock(time.key().first)+"–"+clock(time.key().second)+"  "+
-                    file.mid(13).chopped(3)+"  #"+QString::number(index);
+                    gameNames.actor(name)+"  #"+QString::number(index);
 
                 const int facing=path.captured(5).toInt();
                 const auto symbol=actors.scripts.value(name);
@@ -680,6 +680,8 @@ void Editor::loadRoutes()
                 if (!frame.isNull()) item->setIcon(0,QPixmap::fromImage(frame.copy(32,32,32,40)));
                 item->setData(0,Qt::UserRole+3,symbol);
                 item->setData(0,Qt::UserRole+4,name);
+                item->setData(0,Qt::UserRole+11,QString("%1:%2:%3:%4").arg(name).arg(index)
+                              .arg(time.key().first).arg(time.key().second));
                 item->setData(0,Qt::UserRole+5,facing);
                 item->setData(0,Qt::UserRole+6,index);
                 item->setData(0,Qt::UserRole+7,digest);

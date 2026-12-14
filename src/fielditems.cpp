@@ -219,7 +219,7 @@ void Editor::addField(QPoint pos)
     notice->setMinimumWidth(300);
     kind->setIconSize({32,32});
     for (int s=0;s<5;++s)
-        if (!FieldTable::kinds(npcMap,s).isEmpty()) season->addItem(t(seasons[s]),s);
+        if (!FieldTable::kinds(npcMap,s).isEmpty()) season->addItem(gameNames.season(s,t),s);
     season->setCurrentIndex(qMax(0,season->findData(fieldSeason())));
     layout->addRow(t("Season"),season);
     layout->addRow(t("Items"),kind);
@@ -241,14 +241,12 @@ void Editor::addField(QPoint pos)
         QSignalBlocker guard(kind);
         kind->clear();
         for (const auto &id:FieldTable::kinds(npcMap,season->currentData().toInt())) {
-            auto key=id.toLower().replace('_',' ');
-            key[0]=key.at(0).toUpper();
             auto image=fieldIcons.images[0].value(id);
             if (image.isNull()) for (const auto &row:fields.rows) if (row.kind==id) {
                 image=seasonView.fieldTilemap(id,row.area.size(),0);
                 break;
             }
-            kind->addItem(QPixmap::fromImage(image),t(key),id);
+            kind->addItem(QPixmap::fromImage(image),gameNames.item(id,t),id);
         }
         kind->setCurrentIndex(qMax(0,kind->findData(old)));
         validate();
@@ -321,11 +319,9 @@ void Editor::updateFieldItems()
         auto item=fieldList->topLevelItem(i);
         const int season=item->data(0,Season).toInt();
         const auto kind=item->data(0,Kind).toString();
-        auto key=kind.toLower().replace('_',' ');
-        key[0]=key.at(0).toUpper();
-        const auto name=t(key);
+        const auto name=gameNames.item(kind,t);
         const auto area=item->data(0,Area).toRect();
-        auto title=t(seasons.at(season))+" · "+name;
+        auto title=gameNames.season(season,t)+" · "+name;
         auto details=title+QString("  (%1, %2)  %3×%4\n").arg(area.x()).arg(area.y()).arg(area.width()).arg(area.height());
         // FieldItemState::PickUp and ApplyToolHitToFieldItem. Tool power must
         // exceed the threshold before any remaining power damages the object.

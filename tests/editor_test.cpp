@@ -25,6 +25,16 @@ public:
 class EditorTest : public QObject
 {
     Q_OBJECT
+    static QList<QTreeWidgetItem*> schedule(QTreeWidget *tree,const QString &id,int index=-1)
+    {
+        QList<QTreeWidgetItem*> result;
+        for (int i=0;i<tree->topLevelItemCount();++i) {
+            auto row=tree->topLevelItem(i);
+            if (row->data(0,Qt::UserRole+4)==id && (index<0 || row->data(0,Qt::UserRole+6).toInt()==index))
+                result<<row;
+        }
+        return result;
+    }
     static QByteArray readFile(const QString &path)
     {
         QFile f(path);
@@ -93,6 +103,33 @@ private slots:
         QCOMPARE(bar->actions().first()->text(),QString("Arquivo"));
         Editor reopened;
         QCOMPARE(reopened.menuBar()->actions().first()->text(),QString("Arquivo"));
+    }
+
+    void localizedNames()
+    {
+        Project p;
+        p.root=QDir(qEnvironmentVariable("FOMT_SOURCE")).canonicalPath();
+        Language ui;
+        ui.set("de");
+        GameNames names;
+        p.region="us";
+        names.load(p);
+        QCOMPARE(names.actor("lou"),QString("Lu"));
+        p.localization="us";
+        names.load(p);
+        QCOMPARE(names.actor("lou"),QString("Ruby"));
+        QCOMPARE(names.season(2,ui),QString("Fall"));
+        p.localization="zh-cn";
+        names.load(p);
+        QCOMPARE(names.actor("gotz"),QString("哥茨"));
+        QCOMPARE(names.actor("harris"),QString("哈里斯"));
+        QCOMPARE(names.actor("karen"),QString("卡莲"));
+        QCOMPARE(names.season(0,ui),QString("春"));
+        QCOMPARE(names.item("MOON_DROP",ui),QString("月泪草"));
+        QCOMPARE(names.item("BLUE_GRASS",ui),QString("蓝色草"));
+        QCOMPARE(names.layout("rose_square_winter",ui),QString("玫瑰广场 (Winter)"));
+        QCOMPARE(names.layout("supermarket",ui),QString("杂货店"));
+        QCOMPARE(names.layout("custom_map",ui),QString("custom_map"));
     }
 
     void actorResources()
@@ -473,7 +510,7 @@ private slots:
         QVERIFY(editor.openProject(root,"jp","farm"));
         editor.findChild<QTabWidget*>("catalog")->setCurrentIndex(2);
         auto routes=editor.findChild<QTreeWidget*>("routes");
-        auto may=routes->findItems(" may  #16",Qt::MatchContains).value(0);
+        auto may=schedule(routes,"may",16).value(0);
         QVERIFY(may && !may->isHidden());
         auto bar=editor.findChild<QWidget*>("calendarBar");
         QVERIFY(bar && bar->isVisible());
@@ -622,7 +659,7 @@ private slots:
         editor.findChild<QCheckBox*>("showNpcs")->setChecked(false);
         QTest::mouseClick(canvas,Qt::LeftButton,{},QPoint(127,395)*canvas->scale());
         auto info=editor.findChild<QLabel*>("fieldInfo");
-        QVERIFY(info->text().contains("苹果") && info->text().contains("拾取"));
+        QVERIFY(info->text().contains("りんご") && info->text().contains("拾取"));
         editor.findChild<QPushButton*>("takeItem")->click();
         QCOMPARE(canvas->fieldMarkers().size(),2);
         editor.findChild<QPushButton*>("resetItems")->click();
@@ -666,7 +703,7 @@ private slots:
         emit list->itemClicked(list->currentItem(),0);
         shot("items");
         QVERIFY(editor.findChild<QTreeWidget*>("events")->currentItem()->data(1,Qt::UserRole).toString().startsWith("EventScript_0969"));
-        auto flowers=list->findItems("月泪草",Qt::MatchContains);
+        auto flowers=list->findItems("ムーンドロップ草",Qt::MatchContains);
         QVERIFY(!flowers.isEmpty());
         list->setCurrentItem(flowers.first());
         emit list->itemClicked(flowers.first(),0);
@@ -716,11 +753,11 @@ private slots:
         for (int level=0;level<=2;++level) {
             const QString room=level?QString("farmhouse_upgrade_%1").arg(level):"farmhouse";
             QVERIFY(editor.openProject(qEnvironmentVariable("FOMT_SOURCE"),"jp",room));
-            QVERIFY(!routes->findItems(QString(" gotz  #%1").arg(18+level),Qt::MatchContains).isEmpty());
+            QVERIFY(!schedule(routes,"gotz",18+level).isEmpty());
             for (QString name:{"ann","elli","karen","popuri","mary","child"}) {
-                QCOMPARE(!routes->findItems(" "+name+" ",Qt::MatchContains).isEmpty(),level==2);
+                QCOMPARE(!schedule(routes,name).isEmpty(),level==2);
                 bool drawn=false;
-                for (const auto &actor:canvas->visibleActors()) drawn|=actor.name.contains(" "+name+" ");
+                for (const auto &actor:canvas->visibleActors()) drawn|=routes->topLevelItem(actor.row)->data(0,Qt::UserRole+4)==name;
                 QCOMPARE(drawn,level==2);
             }
             if (level<2) continue;
@@ -748,7 +785,7 @@ private slots:
             QCoreApplication::processEvents();
             const auto dir=qEnvironmentVariable("FOMTMAP_SCREENSHOTS");
             if (!dir.isEmpty()) QVERIFY(editor.grab().save(dir+"/family.png"));
-            auto popuri=routes->findItems(" popuri  #19",Qt::MatchContains).value(0);
+            auto popuri=schedule(routes,"popuri",19).value(0);
             QVERIFY(popuri);
             ScheduleRoute route;
             QVERIFY(route.load(qEnvironmentVariable("FOMT_SOURCE")+"/src/npc_schedule_popuri.cc",19,
@@ -1432,7 +1469,7 @@ private slots:
         QVERIFY(editor.openProject(qEnvironmentVariable("FOMT_SOURCE"),"jp","mothers_hill_middle"));
         auto routes=editor.findChild<QTreeWidget*>("routes");
         editor.findChild<QTabWidget*>("catalog")->setCurrentIndex(2);
-        auto matches=routes->findItems("mary  #7",Qt::MatchContains);
+        auto matches=schedule(routes,"mary",7);
         QVERIFY(!matches.isEmpty());
         routes->setCurrentItem(matches.first());
         emit routes->itemClicked(matches.first(),0);
@@ -1516,16 +1553,16 @@ private slots:
         auto layouts=editor.findChild<QTreeWidget*>("layouts");
         auto query=editor.findChild<QLineEdit*>("filter");
         auto rose=layouts->topLevelItem(2);
-        QCOMPARE(rose->text(1),QString("玫瑰广场"));
+        QCOMPARE(rose->text(1),QString("ローズ広場"));
         QCOMPARE(rose->toolTip(1),QString("rose_square"));
-        for (QString term:{"玫瑰","rose_square","Rose Square","02"}) {
+        for (QString term:{"ローズ","rose_square","Rose Square","02"}) {
             query->setText(term);
             QVERIFY(!rose->isHidden());
             QVERIFY(layouts->topLevelItem(0)->isHidden());
         }
         query->clear();
         lng->setCurrentIndex(lng->findData("de"));
-        QCOMPARE(rose->text(1),QString("Rosenplatz"));
+        QCOMPARE(rose->text(1),QString("ローズ広場"));
         lng->setCurrentIndex(lng->findData("zh_CN"));
         auto atlas=editor.findChild<Canvas*>("atlas");
         auto regional=editor.findChild<SourceEdit*>("regional");
@@ -1538,7 +1575,7 @@ private slots:
         QVERIFY(editor.findChild<QCheckBox*>("grid")->isChecked());
         QVERIFY(!routes->topLevelItem(0)->icon(0).isNull());
         QVERIFY(!canvas->visibleActors().isEmpty());
-        const auto may=routes->findItems(" may  #16",Qt::MatchContains);
+        const auto may=schedule(routes,"may",16);
         QVERIFY(!may.isEmpty());
         routes->setCurrentItem(may.first());
         emit routes->itemClicked(may.first(),0);
@@ -1557,7 +1594,7 @@ private slots:
             if (!dir.isEmpty()) QVERIFY(editor.grab().save(dir+"/may.png"));
             dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Cancel)->click();
         }
-        const auto maryItems=routes->findItems(" mary ",Qt::MatchContains);
+        const auto maryItems=schedule(routes,"mary");
         QVERIFY(!maryItems.isEmpty());
         emit routes->itemClicked(maryItems.first(),0);
         QVERIFY(canvas->visibleActors().size()>1);

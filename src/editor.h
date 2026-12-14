@@ -3,6 +3,7 @@
 #include "canvas.h"
 #include "fieldtable.h"
 #include "scheduledate.h"
+#include "gamenames.h"
 #include "actors.h"
 #include "language.h"
 #include "project.h"
@@ -119,6 +120,8 @@ private:
     void changeField(QString slot,QString kind,int season,QPoint pos);
     void updateFieldSelection();
     Actors actors;
+    GameNames gameNames;
+    void updateGameNames();
     QCheckBox *showNpcs, *showRoutes;
     QComboBox *npcReferences;
     QString npcMap;

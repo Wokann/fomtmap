@@ -1121,6 +1121,7 @@ void Editor::translate()
     t.set(languageBox->currentData().toString());
     localizationBox->setItemText(0,t("Follow region"));
     for (const auto &fn : translations) fn();
+    updateGameNames();
     listScenes();
     updateFieldItems();
     if (project.map.name.isEmpty()) {
@@ -1129,9 +1130,9 @@ void Editor::translate()
     }
     for (int i=0;i<maps->topLevelItemCount();++i) {
         auto item=maps->topLevelItem(i);
-        item->setText(1,t.mapName(item->data(1,Qt::UserRole).toString()));
+        item->setText(1,gameNames.layout(item->data(1,Qt::UserRole).toString(),t));
     }
-    mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+    mapTitle->setText(gameNames.layout(project.map.name,t)+(previewing?"  ·  "+t("Preview"):""));
     updateMaps();
     updateEvents();
     issues->setText(t("Source checks")+" · "+number(project.warnings.size()));
@@ -1184,7 +1185,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
     // offsets are deliberately excluded from the identity of an event or scene.
     const QString name=project.map.name;
     const auto event=eventKey();
-    const auto route=routes->currentItem()?routes->currentItem()->text(0):QString();
+    const auto route=routes->currentItem()?routes->currentItem()->data(0,Qt::UserRole+11).toString():QString();
     const auto scriptHistory=viewedScripts;
     const auto script=scripts->currentText();
     const bool reading=!scriptHistory.isEmpty();
@@ -1225,8 +1226,10 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
     if (project.map.name==name) {
         search->setText(filter);
         if (!route.isEmpty()) {
-            auto matches=routes->findItems(route,Qt::MatchExactly);
-            if (!matches.isEmpty()) routes->setCurrentItem(matches.first());
+            for (int i=0;i<routes->topLevelItemCount();++i) {
+                auto item=routes->topLevelItem(i);
+                if (item->data(0,Qt::UserRole+11).toString()==route) { routes->setCurrentItem(item); break; }
+            }
             updateNpcs();
         }
         maps->verticalScrollBar()->setValue(mapsOffset);
@@ -1352,6 +1355,8 @@ void Editor::refresh(bool newProject)
     loadScenes();
     if (newProject) {
         actors.load(project.root);
+        gameNames.load(project);
+        updateGameNames();
         fieldIcons.load(project.root);
     }
     // Explicitly opening a seasonal layout must keep the calendar consistent.
@@ -1408,7 +1413,7 @@ void Editor::refresh(bool newProject)
         search->clear();
         for (int i=0; i<project.names.size(); ++i) {
             QString name = project.names[i];
-            auto it = new QTreeWidgetItem(maps,{number(i).rightJustified(2,'0'),t.mapName(name)});
+            auto it = new QTreeWidgetItem(maps,{number(i).rightJustified(2,'0'),gameNames.layout(name,t)});
             it->setData(1,Qt::UserRole,name);
             it->setForeground(0,QColor("#759289"));
             it->setToolTip(1,name);
@@ -1437,7 +1442,7 @@ void Editor::refresh(bool newProject)
     backButton->setEnabled(!history.isEmpty());
     selectMap();
     updateMaps();
-    mapTitle->setText(t.mapName(m.name));
+    mapTitle->setText(gameNames.layout(m.name,t));
     mapTitle->setToolTip(m.name);
     sizeInfo->setText(number(m.width)+" × "+number(m.height));
     const auto componentScroll=scrollPos(sheet);
@@ -1541,6 +1546,7 @@ QWidget *Editor::calendarControls()
     auto spouse=menu->addMenu("");
     bind(spouse,"Spouse","title");
     auto spouses=new QActionGroup(menu);
+    spouses->setObjectName("spouses");
     for (const QString name:{"","ann","elli","karen","mary","popuri","goddess"}) {
         auto action=spouse->addAction(name);
         if (name.isEmpty()) bind(action,"Unmarried");
@@ -1669,6 +1675,16 @@ void Editor::resetNpcFilters()
     groupFrame=-1;
 }
 
+void Editor::updateGameNames()
+{
+    const QStringList keys{"Spring","Summer","Fall","Winter"};
+    for (int i=0;i<keys.size();++i)
+        if (auto button=findChild<QPushButton*>("season"+keys[i])) button->setText(gameNames.season(i,t));
+    if (auto group=findChild<QActionGroup*>("spouses"))
+        for (auto action:group->actions())
+            if (!action->data().toString().isEmpty()) action->setText(gameNames.actor(action->data().toString()));
+}
+
 void Editor::updateMaps()
 {
     QString key = pretty(search->text().trimmed());
@@ -1683,6 +1699,7 @@ void Editor::updateMaps()
             bool filtered=(tree==routes?tab==2:tab==1) &&
                 !pretty(item->text(0)).contains(key,Qt::CaseInsensitive);
             if (tree==routes) {
+                if (item->data(0,Qt::UserRole+4).toString().contains(key,Qt::CaseInsensitive)) filtered=false;
                 if (filterNpcDate()) {
                     const auto name=item->data(0,Qt::UserRole+4).toString();
                     const auto table=scheduleTables.value(name).value(date.choice(name));
@@ -2241,14 +2258,15 @@ void Editor::listScenes()
             it->setCheckState(0,Qt::Unchecked);
         }
         it->setText(0,t(p.group));
-        it->setText(1,t(p.label));
+        const auto season=QStringList{"Spring","Summer","Fall","Winter"}.indexOf(p.label);
+        it->setText(1,season<0?t(p.label):gameNames.season(season,t));
         it->setToolTip(0,p.condition);
         it->setToolTip(1,p.declaration);
     }
     baseButton->setEnabled(previewing);
     describeScene();
     if (!project.map.name.isEmpty())
-        mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+        mapTitle->setText(gameNames.layout(project.map.name,t)+(previewing?"  ·  "+t("Preview"):""));
 }
 
 void Editor::describeScene()
@@ -2302,7 +2320,7 @@ void Editor::previewScenes()
     editActions();
     atlas->setEnabled(!previewing);
     updateBrush();
-    mapTitle->setText(t.mapName(project.map.name)+(previewing?"  ·  "+t("Preview"):""));
+    mapTitle->setText(gameNames.layout(project.map.name,t)+(previewing?"  ·  "+t("Preview"):""));
     updateEvents();
     updateInfo(canvas->selected());
     render();
