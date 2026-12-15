@@ -12,6 +12,54 @@ permissions:
   contents: read
 
 jobs:
+  win7:
+    name: windows-7-${{ matrix.arch }} (Qt 5)
+    runs-on: windows-2022
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86
+            bits: 32
+          - arch: x64
+            bits: 64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install matching Qt and MinGW release kits
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'qt5'
+          $bits = '${{ matrix.bits }}'
+          python -m pip install aqtinstall==3.3.0
+          aqt install-qt windows desktop 5.15.2 "win${bits}_mingw81" -O $root -E 7z --archives qtbase qttools qttranslations
+          aqt install-tool windows desktop tools_mingw "qt.tools.win${bits}_mingw810" -O $root -E 7z
+          "$root/Tools/mingw810_$bits/bin" >> $env:GITHUB_PATH
+          "$root/5.15.2/mingw81_$bits/bin" >> $env:GITHUB_PATH
+          "CMAKE_PREFIX_PATH=$root/5.15.2/mingw81_$bits" >> $env:GITHUB_ENV
+      - name: Build, test and package for Windows 7
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B out -G Ninja -DCMAKE_BUILD_TYPE=Release -DFOMTMAP_QT5=ON -DCMAKE_CXX_COMPILER=g++
+          cmake --build out --parallel 3
+          ctest --test-dir out --output-on-failure --no-tests=error
+          cmake --install out --prefix stage
+          if (!(Test-Path stage/bin/runtime/runtime.manifest)) { throw 'Missing Qt 5 runtime' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fomtmap-windows-7-${{ matrix.arch }}
+          path: stage/bin/
+          if-no-files-found: error
+
   build:
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}

@@ -2,11 +2,11 @@
 
 **WIP（开发中，功能尚不完善）**
 
-独立的 FoMT 源码地图编辑器，使用 Qt 6 Widgets 和 C++17。打开含有 `src/map_data.cc`、`data/maps/`、`data/scripts/` 的 **FoMT 源码根目录**。编辑操作直接写入所选源码工程。先检查 Git 状态，在独立副本或分支试用。
+独立的 FoMT 源码地图编辑器，使用 Qt Widgets 和 C++17。打开含有 `src/map_data.cc`、`data/maps/`、`data/scripts/` 的 **FoMT 源码根目录**。编辑操作直接写入所选源码工程。先检查 Git 状态，在独立副本或分支试用。
 
 ## 启动
 
-Windows 版解压后保留 `fomtmap.exe` 旁边的 `language` 目录，直接打开 EXE。可通过“打开项目”选源码目录，或传入路径、地区、布局和界面语言。
+Windows 版请先完整解压，保留 `fomtmap.exe` 旁边的 `language` 目录。**Windows 7** 请按系统位数选 `windows-7-x86`（32 位）或 `windows-7-x64`（64 位），并保留同包的 `runtime` 目录。不同版本请分开解压。运行 EXE 后可通过“打开项目”选源码目录，或传入路径、地区、布局和界面语言。
 
 ```powershell
 .\fomtmap.exe $env:FOMT_SOURCE --region jp --map farm --language zh_CN
@@ -142,11 +142,14 @@ Windows 版解压后保留 `fomtmap.exe` 旁边的 `language` 目录，直接打
 
 | 平台 | 下载后使用 |
 | --- | --- |
-| Windows x64 | 解压并保留 `language/`，运行 `fomtmap.exe`。 |
+| Windows 10 1809 及以上 x64 | 推荐 Qt 6 静态版，保留 `language/`，运行 `fomtmap.exe`。 |
+| Windows 7 x86 / x64 | Qt 5.15.2 兼容版，运行 `fomtmap.exe`，保留 `runtime/` 和 `language/`。构建与测试使用较新的 Windows，未在 Windows 7 实机验证。不支持 XP 和 Windows 95。 |
 | Ubuntu 24.04 x64 | 安装 `libqt6widgets6t64` 和 `qt6-qpa-plugins`，解开 `fomtmap.tar.gz` 后运行 `./fomtmap`。 |
 | macOS Apple Silicon | 解开 `fomtmap.zip`，运行 `fomtmap.app`。构建使用临时签名，未经过 Apple 公证。 |
 
-未指定游戏源码时，CTest 运行独立的语言包和菜单测试。首次配置时设置 `FOMT_SOURCE` 环境变量，或通过 CMake 的同名缓存变量指定游戏源码，即可运行完整回归。
+未指定游戏源码时，CTest 运行独立的设置、语言包、菜单和脚本定位测试。首次配置时设置 `FOMT_SOURCE` 环境变量，或通过 CMake 的同名缓存变量指定游戏源码，即可运行完整回归。Qt 5 的 Windows 完整回归使用原生窗口，需要交互式桌面。
+
+Windows 7 兼容构建使用 Qt 5.15.2 官方 MinGW 套件和同位数的 MinGW 8.1。把编译器和 Qt 的 `bin` 加入 PATH，设置 `CMAKE_PREFIX_PATH` 指向该 Qt 安装前缀。在下方 CMake 配置命令中增加 `-DFOMTMAP_QT5=ON`，每种架构使用独立的 Release 构建目录。运行 `cmake --install $build --prefix $stage` 后分发 `$stage/bin` 中的全部内容。兼容版与常规版共用同一份 UTF-8 偏好设置。
 
 使用支持 C++17 的编译器、CMake 3.21+、Qt 6.4+ Core、Gui、Widgets。自动测试另需 Qt Test。Windows 实测 MSYS2 MinGW64、Qt 6.11.1、Ninja。示例使用系统临时目录。用环境变量 FOMT_SOURCE 指定游戏源码根目录。若 CMake 无法自动发现 Qt，可设置环境变量 CMAKE_PREFIX_PATH 指向 Qt 安装前缀。
 
