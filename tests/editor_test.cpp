@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "preferences.h"
 #include "scheduleroute.h"
 
 #include <QtTest>
@@ -25,6 +26,14 @@ public:
 class EditorTest : public QObject
 {
     Q_OBJECT
+    // Qt 5 mouseMove can coalesce cursor warps and lose corners of a drag.
+    static void dragTo(QWidget *target,const QPoint &point)
+    {
+        QMouseEvent move(QEvent::MouseMove,point,target->mapToGlobal(point),
+                         Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(target,&move);
+    }
+
     static QList<QTreeWidgetItem*> schedule(QTreeWidget *tree,const QString &id,int index=-1)
     {
         QList<QTreeWidgetItem*> result;
@@ -41,6 +50,23 @@ class EditorTest : public QObject
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     }
 private slots:
+    void utf8Settings()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QFile file(tmp.filePath("settings.ini"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write(u8"[General]\nproject=牧场\n");
+        file.close();
+        {
+            EditorSettings settings(file.fileName(),QSettings::IniFormat);
+            QCOMPARE(settings.value("project").toString(),QString("牧场"));
+            settings.setValue("map",QString("樵夫之家"));
+        }
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QVERIFY(file.readAll().contains(u8"樵夫之家"));
+    }
+
     void externalLanguages()
     {
         QTemporaryDir temp;
@@ -915,7 +941,7 @@ private slots:
             auto canvas=ui.findChild<Canvas*>("canvas");
             const int z=canvas->scale();
             QTest::mousePress(canvas,Qt::LeftButton,{},QPoint(234,138)*z);
-            QTest::mouseMove(canvas,QPoint(34,34)*z);
+            dragTo(canvas,QPoint(34,34)*z);
             QTest::mouseRelease(canvas,Qt::LeftButton,{},QPoint(34,34)*z);
             auto save=ui.findChild<QPushButton*>("save");
             QVERIFY(save->isEnabled());
@@ -1204,7 +1230,7 @@ private slots:
         const auto scheduleBytes=readFile(tmp.filePath(schedule));
         const auto digest=QCryptographicHash::hash(scheduleBytes,QCryptographicHash::Sha256);
         ScheduleRoute speedRoute;
-        QVERIFY(speedRoute.load(tmp.filePath(schedule),0,digest,QPolygon{{176,120},{72,120},{176,120}}));
+        QVERIFY(speedRoute.load(tmp.filePath(schedule),0,digest,QPolygon() << QPoint(176,120) << QPoint(72,120) << QPoint(176,120)));
         speedRoute.move(1,{97,95});
         QCOMPARE(speedRoute.path().at(1),QPoint(97,120));
         QVERIFY(speedRoute.revised().contains("{ 97, 2, 120, 2, false }"));
@@ -1215,7 +1241,7 @@ private slots:
         QCOMPARE(speedRoute.revisedHeader(),headerBytes);
         QVERIFY(!speedRoute.references.isEmpty());
         ScheduleRoute stationary;
-        QVERIFY(stationary.load(tmp.filePath(schedule),17,digest,QPolygon{{228,145}}));
+        QVERIFY(stationary.load(tmp.filePath(schedule),17,digest,QPolygon() << QPoint(228,145)));
         stationary.move(0,{77,99});
         QVERIFY(stationary.revised().contains("{ nullptr, 0, 77, 99, 2, 1, false }"));
         QVERIFY(stationary.insert(0,{111,99}));
@@ -1228,7 +1254,7 @@ private slots:
         QVERIFY(stationary.save());
         ScheduleRoute reloaded;
         const auto newDigest=QCryptographicHash::hash(readFile(tmp.filePath(schedule)),QCryptographicHash::Sha256);
-        QVERIFY(reloaded.load(tmp.filePath(schedule),17,newDigest,QPolygon{{77,99},{111,99}}));
+        QVERIFY(reloaded.load(tmp.filePath(schedule),17,newDigest,QPolygon() << QPoint(77,99) << QPoint(111,99)));
         put(schedule,scheduleBytes);
         put(header,headerBytes);
         const QByteArray farm="#include \"data/maps/farm/layout.inc\"\n";
@@ -1282,14 +1308,14 @@ private slots:
             auto finish=map->mapFromScene(QPointF(300,195));
             QTest::mousePress(canvas,Qt::LeftButton,{},tail);
             for (int offset=1;offset<=30;++offset)
-                QTest::mouseMove(canvas,map->mapFromScene(QPointF(228+offset,145+offset)));
+                dragTo(canvas,map->mapFromScene(QPointF(228+offset,145+offset)));
             QTest::keyClick(map,Qt::Key_Escape);
             QTest::mouseRelease(canvas,Qt::LeftButton,{},map->mapFromScene(QPointF(258,175)));
             QCOMPARE(points->count(),3);
             QTest::mousePress(canvas,Qt::LeftButton,{},tail);
-            QTest::mouseMove(canvas,map->mapFromScene(QPointF(229,177)));
-            QTest::mouseMove(canvas,corner);
-            QTest::mouseMove(canvas,finish);
+            dragTo(canvas,map->mapFromScene(QPointF(229,177)));
+            dragTo(canvas,corner);
+            dragTo(canvas,finish);
             const auto directory=qEnvironmentVariable("FOMTMAP_SCREENSHOTS");
             if (!directory.isEmpty()) QVERIFY(editor.grab().save(directory+"/stroke.png"));
             QTest::mouseRelease(canvas,Qt::LeftButton,{},finish);
@@ -1317,7 +1343,7 @@ private slots:
             auto start=map->mapFromScene(QPointF(340,145));
             auto end=map->mapFromScene(QPointF(365,165));
             QTest::mousePress(map->viewport(),Qt::LeftButton,{},start);
-            QTest::mouseMove(map->viewport(),end);
+            dragTo(map->viewport(),end);
             QVERIFY(code->toPlainText().contains("{ 6, 165, true }"));
             QTest::mouseRelease(map->viewport(),Qt::LeftButton,{},end);
             QCOMPARE(dialog->findChild<QSpinBox*>("routeX")->value(),340);
@@ -1749,7 +1775,7 @@ private slots:
         QVERIFY(editor.findChild<QPushButton*>("paint")->isEnabled());
         QVERIFY(!save->isEnabled());
         QTest::mousePress(atlas,Qt::LeftButton,{},QPoint(3,3));
-        QTest::mouseMove(atlas,QPoint(23,23));
+        dragTo(atlas,QPoint(23,23));
         QTest::mouseRelease(atlas,Qt::LeftButton,{},QPoint(23,23));
         QVERIFY(editor.findChild<QPushButton*>("paint")->isChecked());
         QTest::mouseClick(canvas,Qt::LeftButton,{},QPoint(200,200));

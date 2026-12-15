@@ -5,7 +5,7 @@
 #include <QFile>
 #include <QPainter>
 #include <QFileInfo>
-#include <QRegularExpression>
+#include "regexanchor.h"
 #include <QSaveFile>
 #include <QSet>
 #include <QtEndian>
@@ -505,7 +505,7 @@ void Project::readTerrain(const Definition &def)
     qsizetype pos = table.capturedEnd();
     auto take = [&](const QRegularExpression &pattern) {
         const auto m = pattern.match(data,pos,QRegularExpression::NormalMatch,
-                                    QRegularExpression::AnchorAtOffsetMatchOption);
+                                    anchorAtOffset);
         if (!m.hasMatch()) reject();
         pos = m.capturedEnd();
         return m;
@@ -520,7 +520,7 @@ void Project::readTerrain(const Definition &def)
     };
     while (true) {
         auto m = attr.match(data,pos,QRegularExpression::NormalMatch,
-                            QRegularExpression::AnchorAtOffsetMatchOption);
+                            anchorAtOffset);
         if (!m.hasMatch()) break;
         map.attributes.append({m.captured(1)=="true",m.captured(2)=="true",
                                script(m.captured(3)),script(m.captured(4))});

@@ -66,8 +66,13 @@ void Language::set(const QString &code)
     current=normalize(code);
     if (!names.contains(current)) current="en";
     QCoreApplication::removeTranslator(&controls);
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+    const auto translations=QLibraryInfo::path(QLibraryInfo::TranslationsPath);
+#else
+    const auto translations=QLibraryInfo::location(QLibraryInfo::TranslationsPath);
+#endif
     if (current!="en" && (controls.load("qtbase_"+current,":/qtbase") ||
-                          controls.load("qtbase_"+current,QLibraryInfo::path(QLibraryInfo::TranslationsPath))))
+                          controls.load("qtbase_"+current,translations)))
         QCoreApplication::installTranslator(&controls);
 }
 

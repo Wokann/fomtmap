@@ -11,6 +11,6 @@ struct FieldIcons {
 struct Actors {
     QHash<QString,QString> scripts;
     QHash<QString,QList<QImage>> frames;
-    QHash<QString,QList<QList<QImage>>> walking;
+    QHash<QString,QVector<QList<QImage>>> walking;
     void load(const QString &root);
 };

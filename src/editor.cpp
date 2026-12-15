@@ -2010,11 +2010,11 @@ void Editor::updateMarks()
     for (int i=0; i<m.grid.size(); ++i) {
         const auto &a=m.attributes.at(m.grid.at(i));
         QRgb color=0;
-        if ((mode==1 || mode==4) && a.blocked) { color=qRgba(211,40,57,126); flags[i]|=1; }
-        if ((mode==3 || mode==4) && a.water) { color=qRgba(27,105,223,148); flags[i]|=2; }
+        if ((mode==1 || mode==4) && a.blocked) { color=qRgba(211,40,57,126); flags.data()[i]|=1; }
+        if ((mode==3 || mode==4) && a.water) { color=qRgba(27,105,223,148); flags.data()[i]|=2; }
         if (mode==2 || mode==4) {
-            if (!a.interact.isEmpty()) { color=qRgba(233,158,9,164); flags[i]|=8; }
-            if (!a.step.isEmpty()) { color=qRgba(131,55,212,163); flags[i]|=4; }
+            if (!a.interact.isEmpty()) { color=qRgba(233,158,9,164); flags.data()[i]|=8; }
+            if (!a.step.isEmpty()) { color=qRgba(131,55,212,163); flags.data()[i]|=4; }
         }
         mask.setPixel(i%m.width,i/m.width,color);
     }

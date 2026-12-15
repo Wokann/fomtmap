@@ -4,7 +4,7 @@
 #include <QFileInfo>
 #include <QDir>
 #include <QLineF>
-#include <QRegularExpression>
+#include "regexanchor.h"
 #include <QSaveFile>
 
 bool ScheduleRoute::load(const QString &fileName,int index,const QByteArray &digest,const QPolygon &expected)
@@ -24,7 +24,7 @@ bool ScheduleRoute::load(const QString &fileName,int index,const QByteArray &dig
     QRegularExpressionMatch selected;
     int offset=table.capturedStart(1);
     for (int row=0;row<=index;++row) {
-        selected=payload.match(body,offset,QRegularExpression::NormalMatch,QRegularExpression::AnchorAtOffsetMatchOption);
+        selected=payload.match(body,offset,QRegularExpression::NormalMatch,anchorAtOffset);
         if (!selected.hasMatch() || selected.capturedEnd()>table.capturedEnd(1)) return false;
         offset=selected.capturedEnd();
     }
@@ -52,7 +52,7 @@ bool ScheduleRoute::load(const QString &fileName,int index,const QByteArray &dig
         while (offset<list.capturedEnd(1)) {
             while (offset<list.capturedEnd(1) && body.at(offset).isSpace()) ++offset;
             if (offset==list.capturedEnd(1)) break;
-            auto step=point.match(body,offset,QRegularExpression::NormalMatch,QRegularExpression::AnchorAtOffsetMatchOption);
+            auto step=point.match(body,offset,QRegularExpression::NormalMatch,anchorAtOffset);
             if (!step.hasMatch() || step.capturedEnd()>list.capturedEnd(1)) return false;
             const auto axis=step.captured(speed?5:3);
             const bool vertical=axis=="true" || axis=="1";

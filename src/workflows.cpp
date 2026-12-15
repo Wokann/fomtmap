@@ -294,7 +294,9 @@ void Editor::removeScene()
     if (QMessageBox::question(this,t("Remove local scene"),name)!=QMessageBox::Yes) return;
     auto settings=editorSettings();
     auto records=settings.value(localKey()).toList();
-    records.removeIf([&](const QVariant &record){return record.toMap().value("name")==name;});
+    records.erase(std::remove_if(records.begin(),records.end(),[&](const QVariant &record){
+        return record.toMap().value("name")==name;
+    }),records.end());
     settings.setValue(localKey(),records);
     QSignalBlocker guard(sceneList);
     delete sceneList->takeTopLevelItem(index);
@@ -541,7 +543,9 @@ void Editor::prepareMainPlayer()
         const auto point=sample.position.toPoint();
         auto badge=sample.waiting?t("Wait %1 f").arg(sample.left):QString();
         auto visible=initial;
-        visible.removeIf([row](const auto &actor){return actor.row==row;});
+        visible.erase(std::remove_if(visible.begin(),visible.end(),[row](const auto &actor){
+            return actor.row==row;
+        }),visible.end());
         visible.append({row,point,sprite,title,badge,true});
         canvas->setActors(visible);
         view->ensureVisible(point.x()*canvas->scale(),(point.y()-16)*canvas->scale(),50,80);
@@ -562,7 +566,7 @@ void Editor::renderOverview()
     if (showNpcs->isChecked() || showRoutes->isChecked()) {
         auto selected=routes->currentItem();
         if (selected && selected->isHidden()) selected=nullptr;
-        QSet<QPair<QString,QPoint>> seen;
+        QSet<QPair<QString,QPair<int,int>>> seen;
         for (int row=0;row<routes->topLevelItemCount();++row) {
             auto item=routes->topLevelItem(row);
             if (item->isHidden()) continue;
@@ -586,8 +590,8 @@ void Editor::renderOverview()
                     break;
                 }
             }
-            if (!bounds.contains(position) || seen.contains({name,position})) continue;
-            seen.insert({name,position});
+            if (!bounds.contains(position) || seen.contains({name,{position.x(),position.y()}})) continue;
+            seen.insert({name,{position.x(),position.y()}});
             visible.append({row,position,frame,item->text(0)+"\n"+item->toolTip(0),{},selected==item});
         }
         orderActors(visible);
@@ -709,9 +713,10 @@ void Editor::loadRoutes()
         QMap<QString,QTreeWidgetItem*> active;
         for (auto it=moving.cbegin();it!=moving.cend();++it) {
             const int minute=it.key();
-            active.removeIf([minute](QMap<QString,QTreeWidgetItem*>::iterator entry){
-                return entry.value()->data(0,Qt::UserRole+2).toInt()<=minute;
-            });
+            for (auto entry=active.begin();entry!=active.end();) {
+                if (entry.value()->data(0,Qt::UserRole+2).toInt()<=minute) entry=active.erase(entry);
+                else ++entry;
+            }
             for (auto item:it.value()) active[item->data(0,Qt::UserRole+4).toString()]=item;
             QList<QPolygon> paths;
             for (auto item:active) {

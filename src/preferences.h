@@ -2,13 +2,26 @@
 #include <QCoreApplication>
 #include <QSettings>
 #include <QStandardPaths>
+#include <utility>
 
 inline QString settingsFile;
-inline QSettings editorSettings()
+#if QT_VERSION < QT_VERSION_CHECK(6,0,0)
+class EditorSettings final : public QSettings {
+public:
+    template<class... Args>
+    explicit EditorSettings(Args&&... args) : QSettings(std::forward<Args>(args)...) {
+        setIniCodec("UTF-8"); // Match Qt 6 when switching builds.
+    }
+};
+#else
+using EditorSettings=QSettings;
+#endif
+
+inline EditorSettings editorSettings()
 {
-    if (settingsFile.isEmpty()) return QSettings(QSettings::IniFormat,QSettings::UserScope,
+    if (settingsFile.isEmpty()) return EditorSettings(QSettings::IniFormat,QSettings::UserScope,
         QCoreApplication::organizationName(),QCoreApplication::applicationName());
-    return QSettings(settingsFile,QSettings::IniFormat);
+    return EditorSettings(settingsFile,QSettings::IniFormat);
 }
 
 inline void selectSettingsFile()

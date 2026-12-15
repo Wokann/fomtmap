@@ -181,7 +181,7 @@ Scenes Scenes::read(const Project &base)
         p.label=state.label;
         p.condition=state.condition;
         p.source=path+":"+QString::number(line);
-        p.declaration=file+":"+QString::number(lineAt(data,qMax(qsizetype(0),m.capturedStart())));
+        p.declaration=file+":"+QString::number(lineAt(data,qMax<qsizetype>(0,m.capturedStart())));
         p.area=QRect(x,y,m.captured(1).toInt(nullptr,0),m.captured(2).toInt(nullptr,0));
         try {
             require(m.hasMatch() && !p.area.isEmpty() && QRect(0,0,base.map.width,base.map.height).contains(p.area));

@@ -70,7 +70,7 @@ void FieldIcons::load(const QString &root)
     const auto tall=QRegularExpression(R"(OBJ_ICON_TALL_TILES\s*:=.*addsuffix\s+\.4bpp,([0-9 ]+))")
         .match(rules).captured(1).simplified().split(' ');
     QList<QImage> tiles;
-    QList<QRgb> colors;
+    QVector<QRgb> colors;
     const QRegularExpression sources(R"(archives/object_icons/(\w+)\.(4bpp|gbapal))");
     for (auto i=sources.globalMatch(body);i.hasNext();) {
         const auto m=i.next();

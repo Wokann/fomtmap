@@ -18,7 +18,7 @@ public:
     std::function<void(int,QPoint)> contextMenu;
     QStringList labels;
     QString countdown;
-    QList<QList<QImage>> walking;
+    QVector<QList<QImage>> walking;
     QList<QImage> idle;
     int facing=0,phase=0;
     std::function<void(QPoint)> insert;
@@ -47,7 +47,7 @@ protected:
             painter->rotate(-segment.angle());
             painter->setBrush(QColor("#ffe46a"));
             painter->setPen(QPen(QColor("#43244f"),1));
-            painter->drawPolygon(QPolygon{{4,0},{-3,-3},{-3,3}});
+            painter->drawPolygon(QPolygon() << QPoint(4,0) << QPoint(-3,-3) << QPoint(-3,3));
             painter->restore();
         }
         auto font=painter->font();
@@ -287,7 +287,7 @@ private:
 struct RouteSession {
     struct Snapshot { ScheduleRoute data; int node; };
     ScheduleRoute route;
-    QList<Snapshot> history;
+    QVector<Snapshot> history;
     int position=0;
 };
 }
@@ -634,7 +634,8 @@ void Editor::editRoute()
             connect(add,&QAction::triggered,panelRoot,[=]{
                 if (segment>=0) map->select(segment);
                 const auto from=map->path[map->selected];
-                QPolygon line{from};
+                QPolygon line;
+                line << from;
                 if (from.x()!=target.x() && from.y()!=target.y())
                     line<<QPoint(target.x(),from.y());
                 line<<target;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QMap>
+#include <QMetaType>
 #include <QPolygon>
 #include <QStringList>
 
@@ -49,3 +50,4 @@ private:
     QByteArray payloadLine() const;
     QByteArray pointLine(const Step &step) const;
 };
+Q_DECLARE_METATYPE(ScheduleRoute)

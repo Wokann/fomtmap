@@ -5,6 +5,15 @@
 #include <QPainter>
 #include <QWheelEvent>
 
+static QPoint globalPoint(const QMouseEvent *event)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(6,0,0)
+    return event->globalPosition().toPoint();
+#else
+    return event->globalPos();
+#endif
+}
+
 Canvas::Canvas(QWidget *parent) : QWidget(parent)
 {
     setMouseTracking(true);
@@ -163,7 +172,7 @@ void Canvas::paintEvent(QPaintEvent *e)
             painter.save();
             painter.translate(segment.center());
             painter.rotate(-segment.angle());
-            painter.drawPolygon(QPolygon{{6,0},{-5,-5},{-5,5}});
+            painter.drawPolygon(QPolygon() << QPoint(6,0) << QPoint(-5,-5) << QPoint(-5,5));
             painter.restore();
         }
         painter.setBrush(QColor("#8636ad"));
@@ -249,7 +258,7 @@ void Canvas::mousePressEvent(QMouseEvent *e)
     dragTool = e->button() == Qt::MiddleButton ? Pan :
         e->button() == Qt::RightButton ? Pick : tool;
     dragging = true;
-    lastGlobal = e->globalPosition().toPoint();
+    lastGlobal = globalPoint(e);
     lastCell = cellAt(e->pos());
     if (dragTool == Pan) { setCursor(Qt::ClosedHandCursor); return; }
     origin=lastCell;
@@ -275,7 +284,7 @@ void Canvas::mouseMoveEvent(QMouseEvent *e)
         if (item.hit({e->pos().x()/zoom,e->pos().y()/zoom})) hints<<item.title;
     setToolTip(hints.join("\n"));
     if (dragging && dragTool == Pan) {
-        QPoint current = e->globalPosition().toPoint();
+        QPoint current = globalPoint(e);
         emit requestPan(lastGlobal - current);
         lastGlobal = current;
         return;
