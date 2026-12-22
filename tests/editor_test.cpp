@@ -50,6 +50,24 @@ class EditorTest : public QObject
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     }
 private slots:
+    void layoutNavigation()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,tmp.path());
+        const auto root=qEnvironmentVariable("FOMT_SOURCE");
+        Editor ui;
+        QVERIFY(ui.openProject(root,"jp"));
+        auto list=ui.findChild<QTreeWidget*>("layouts");
+        QVERIFY(list && list->topLevelItemCount()>1);
+        const auto last=list->topLevelItemCount()-1;
+        list->setCurrentItem(list->topLevelItem(last));
+        const auto name=list->currentItem()->data(1,Qt::UserRole).toString();
+        QVERIFY(!name.isEmpty());
+        QVERIFY(ui.openProject(root,"us",name));
+        QCOMPARE(list->currentItem()->data(1,Qt::UserRole).toString(),name);
+    }
+
     void utf8Settings()
     {
         QTemporaryDir tmp;
