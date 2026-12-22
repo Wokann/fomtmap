@@ -22,7 +22,7 @@ endif()
 add_library(editor STATIC
     src/gamenames.cpp src/gamenames.h
     src/fieldtable.cpp src/fieldtable.h src/preferences.h
-    src/project.cpp src/project.h src/scriptformat.h
+    src/project.cpp src/project.h src/scriptformat.h src/mapsources.cpp src/mapsources.h
     src/scenes.cpp src/scenes.h
     src/sourceedit.cpp src/sourceedit.h
     src/canvas.cpp src/canvas.h
@@ -61,14 +61,17 @@ install(TARGETS fomtmap BUNDLE DESTINATION . RUNTIME DESTINATION bin)
 include(CTest)
 if(BUILD_TESTING)
     find_package(${qt} REQUIRED COMPONENTS Test)
-    add_executable(project_test tests/project_test.cpp src/project.cpp src/scenes.cpp)
+    add_executable(project_test tests/project_test.cpp src/project.cpp src/scenes.cpp src/mapsources.cpp)
     target_include_directories(project_test PRIVATE src)
     target_link_libraries(project_test PRIVATE ${qt}::Core ${qt}::Gui)
     add_executable(editor_test tests/editor_test.cpp)
     copy_catalogs(editor_test)
     target_link_libraries(editor_test PRIVATE editor ${qt}::Test)
     set(FOMT_SOURCE "$ENV{FOMT_SOURCE}" CACHE PATH "Read-only FoMT game source for integration tests")
-    if(FOMT_SOURCE AND EXISTS "${FOMT_SOURCE}/src/map_data.cc")
+    add_executable(resources_test tests/resources_test.cpp)
+    target_link_libraries(resources_test PRIVATE editor)
+    if(FOMT_SOURCE AND IS_DIRECTORY "${FOMT_SOURCE}/src")
+        add_test(NAME resources COMMAND resources_test "${FOMT_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
         add_test(NAME project COMMAND project_test "${FOMT_SOURCE}" "${CMAKE_CURRENT_BINARY_DIR}/fixtures")
         add_test(NAME editor COMMAND editor_test)
         set_tests_properties(editor project PROPERTIES TIMEOUT 180)

@@ -1,0 +1,207 @@
+#include "mapsources.h"
+
+#include <QDirIterator>
+#include <QFile>
+#include <QRegularExpression>
+#include <stdexcept>
+
+namespace {
+using Regex = QRegularExpression;
+[[noreturn]] void fail(const QString &text)
+{
+    throw std::runtime_error(text.toUtf8().constData());
+}
+
+QByteArray input(const QString &root, const QString &path)
+{
+    const QString full=root+'/'+path;
+    if (QFileInfo(full).canonicalFilePath()!=full) fail("Missing or external project file: "+path);
+    QFile f(full);
+    if (!f.open(QIODevice::ReadOnly)) fail(full+": "+f.errorString());
+    auto bytes=f.readAll();
+    if (f.error()!=QFile::NoError) fail(full+": "+f.errorString());
+    return bytes;
+}
+
+// Only interpret build switches with known semantics. Never invoke the project's
+// compiler or Makefile. An unknown switch must not choose an asset for writing.
+bool condition(QString expression,const QSet<QString> &defines,const QString &location)
+{
+    expression=expression.trimmed();
+    int depth=0, conjunction=-1;
+    for (int i=0;i<expression.size();++i) {
+        const auto c=expression.at(i);
+        if (c=='(') ++depth;
+        if (c==')') --depth;
+        if (depth || i+1>=expression.size()) continue;
+        if (expression.mid(i,2)=="||")
+            return condition(expression.left(i),defines,location) ||
+                   condition(expression.mid(i+2),defines,location);
+        if (expression.mid(i,2)=="&&") conjunction=i;
+    }
+    if (conjunction>=0)
+        return condition(expression.left(conjunction),defines,location) &&
+               condition(expression.mid(conjunction+2),defines,location);
+    if (expression.startsWith('!')) return !condition(expression.mid(1),defines,location);
+    if (expression.startsWith('(') && expression.endsWith(')'))
+        return condition(expression.mid(1,expression.size()-2),defines,location);
+    if (expression=="0" || expression=="1") return expression=="1";
+    static const Regex macro(R"(^(?:defined\s*(?:\(\s*(\w+)\s*\)|\s+(\w+))|(\w+))$)");
+    const auto m=macro.match(expression);
+    const auto key=m.captured(1)+m.captured(2)+m.captured(3);
+    if (key.startsWith("REGION_") || key.startsWith("LANGUAGE_") ||
+        key=="LOCALIZED_BUILD" || key=="UNIFY_REGIONS" || defines.contains(key))
+        return defines.contains(key);
+    fail("Unsupported resource condition in "+location+": "+expression);
+}
+
+}
+
+// Keep original byte offsets for terrain edits and diagnostic line numbers.
+QString MapSources::active(const QByteArray &bytes,const QString &path) const
+{
+    QString text=QString::fromLatin1(bytes);
+    static const Regex comments(R"re("(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/)re");
+    const auto raw=text;
+    for (auto it=comments.globalMatch(raw);it.hasNext();) {
+        auto m=it.next();
+        if (m.captured().startsWith('"')) continue;
+        for (auto i=m.capturedStart();i<m.capturedEnd();++i)
+            if (text.at(i)!='\n') text[i]=' ';
+    }
+    if (!text.contains('#')) return text;
+    static const Regex directive(R"(^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b(.*)$)");
+    struct Frame {bool parent,taken,otherwise;};
+    QVector<Frame> stack;
+    bool enabled=true;
+    auto lines=text.split('\n');
+    for (int i=0;i<lines.size();++i) {
+        auto &line=lines[i];
+        const auto m=directive.match(line);
+        if (!m.hasMatch()) {
+            if (!enabled) line.fill(' ');
+            continue;
+        }
+        const QString where=path+":"+QString::number(i+1);
+        const auto op=m.captured(1);
+        QString arg=m.captured(2).trimmed();
+        if (op.startsWith("if")) {
+            stack.append(Frame{enabled,false,false});
+            if (op=="ifndef") arg="!"+arg;
+        }
+        if (stack.isEmpty()) fail("Malformed resource condition: "+where);
+        if (op=="endif") enabled=stack.takeLast().parent;
+        else {
+            auto &frame=stack.last();
+            if (frame.otherwise) fail("Malformed resource condition: "+where);
+            frame.otherwise=op=="else";
+            enabled=frame.parent && !frame.taken && (frame.otherwise || condition(arg,defines,where));
+            frame.taken|=enabled;
+        }
+        line.fill(' ');
+    }
+    if (!stack.isEmpty()) fail("Unterminated resource condition: "+path);
+    return lines.join('\n');
+}
+
+QString MapSources::authored(const QString &root,const QString &path) const
+{
+    const auto dot=path.lastIndexOf('.');
+    if (dot<=path.lastIndexOf('/')) return path;
+    for (const auto &tag:tags) {
+        const QString candidate=path.left(dot)+'.'+tag+path.mid(dot);
+        if (QFileInfo(root+'/'+candidate).isFile()) return candidate;
+    }
+    return path;
+}
+
+void MapSources::scan(const QString &root,const QString &region,const QString &localization)
+{
+    *this=MapSources{};
+    QString language=localization.isEmpty()?region:localization;
+    const auto marker="text/"+language+"/localization.mk";
+    if (!localization.isEmpty()) {
+        defines<<"LOCALIZED_BUILD"<<"UNIFY_REGIONS";
+        if (QFileInfo::exists(root+'/'+marker)) {
+            const auto config=QString::fromUtf8(input(root,marker));
+            const auto code=Regex(R"((?m)^\s*LANGUAGE_CODE\s*:?=\s*(\w+))").match(config);
+            if (code.hasMatch()) language=code.captured(1);
+        }
+    }
+    defines<<("REGION_"+region.toUpper())<<("LANGUAGE_"+language.toUpper());
+    const auto rules=QFileInfo::exists(root+"/graphics_file_rules.mk")?
+        input(root,"graphics_file_rules.mk"):QByteArray();
+    if (rules.contains("REGIONAL_IMAGES") && !rules.contains("GFX_TAGS")) tags<<region;
+    else {
+        if (!localization.isEmpty()) tags<<localization;
+        if (localization.isEmpty() || QFileInfo::exists(root+'/'+marker)) tags<<region;
+        tags<<"us"<<"jp";
+        tags.removeDuplicates();
+    }
+
+    QStringList files;
+    if (QFileInfo(root+"/src").canonicalFilePath()!=root+"/src") fail("Missing or external src directory");
+    QDirIterator sources(root+"/src",{"*.c","*.cc","*.cpp"},QDir::Files|QDir::NoSymLinks,
+                         QDirIterator::Subdirectories);
+    const Regex variant(R"(\.(jp|us|eu|de)\.(?:c|cc|cpp)$)");
+    while (sources.hasNext()) {
+        const auto path=sources.next().mid(root.size()+1);
+        const auto suffix=variant.match(path);
+        if (!suffix.hasMatch() || suffix.captured(1)==region) files<<path;
+    }
+    files.sort();
+    QHash<QString,QString> units;
+    QSet<QString> visited;
+    const Regex inc(R"re((?m)^\s*#\s*include\s*"([^"]+\.inc)")re");
+    const Regex resource(R"re(\b(\w+)\s*\[\s*\d*\s*\]\s*(?:ALIGN\s*\(\s*\d+\s*\)\s*)?=\s*INCBIN_U8\s*\(\s*"([^"]+)"\s*\))re");
+    const Regex tile(R"re(\b(?:const\s+)?u16\s+(?:const\s+)?(\w+)\s*\[\s*\]\s*(?:ALIGN\(\d+\)\s*)?=\s*(?:INCBIN_U16\s*\(\s*"[^"]+"\s*\)|\{[^;]*\})\s*;)re");
+    const Regex layout(R"re(#\s*include\s+"data/maps/[\w/-]+/layout\.inc")re");
+    for (int j=0;j<files.size();++j) {
+        const auto file=files.at(j);
+        if (visited.contains(file)) continue;
+        visited.insert(file);
+        const auto bytes=input(root,file);
+        if (!bytes.contains("INCBIN_U8") && !bytes.contains(".inc") &&
+            !bytes.contains("INCBIN_U16") &&
+            !(bytes.contains("Tilemap") && bytes.contains("u16") &&
+              tile.match(QString::fromLatin1(bytes)).hasMatch() &&
+              QString::fromLatin1(bytes).contains(Regex(R"(\w*Tilemap\w*\s*\[\s*\]\s*(?:ALIGN\(\d+\)\s*)?=)")))) continue;
+        const auto unit=units.value(file,file);
+        auto text=active(bytes,file);
+        if (layout.match(text).hasMatch()) {
+            if (!layoutFile.isEmpty()) fail("Multiple layout registries: "+layoutFile+", "+file);
+            layoutFile=file;
+            layouts=text;
+        }
+        for (auto i=inc.globalMatch(text);i.hasNext();) {
+            const auto path=i.next().captured(1);
+            if (path.endsWith("/layout.inc") || QDir::isAbsolutePath(path)) continue;
+            auto relative=QDir::cleanPath(QFileInfo(file).path()+'/'+path);
+            if (!QFileInfo::exists(root+'/'+relative)) relative=QDir::cleanPath(path);
+            if (relative.startsWith("../") || !QFileInfo::exists(root+'/'+relative)) continue;
+            units.insert(relative,unit);
+            if (relative.startsWith("data/maps/")) {
+                terrainIncludes<<relative;
+                terrainOwners.insert(relative,file);
+                if (input(root,relative).contains("INCBIN_U8")) files<<relative;
+            } else files<<relative;
+        }
+        qsizetype offset=0;
+        int line=1;
+        for (auto it=resource.globalMatch(text);it.hasNext();) {
+            const auto m=it.next();
+            const auto key=m.captured(1);
+            line+=QStringView(text).mid(offset,m.capturedStart()-offset).count('\n');
+            offset=m.capturedStart();
+            if (graphics.contains(key)) {
+                const auto old=graphics.value(key);
+                fail(QString("Ambiguous graphics symbol %1: %2:%3 and %4:%5")
+                    .arg(key,old.source,QString::number(old.line),file,QString::number(line)));
+            }
+            graphics.insert(key,{file,m.captured(2),unit,line});
+        }
+        for (auto it=tile.globalMatch(text);it.hasNext();)
+            sceneTiles+=it.next().captured()+'\n';
+    }
+    terrainIncludes.removeDuplicates();
+}

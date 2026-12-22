@@ -79,49 +79,6 @@ QVector<QRgb> readPalette(const QString &path)
     return colors;
 }
 
-// Mask inactive branches in place so that offsets still refer to the original bytes.
-// Only accept the region tests used by FoMT's terrain tables.
-QString activeTerrain(const QByteArray &bytes, const QString &region)
-{
-    QString source = QString::fromLatin1(bytes);
-    if (!source.contains('#'))
-        return source;
-    const QString symbol = "REGION_" + region.toUpper();
-    const QRegularExpression test(R"(^defined\((REGION_(?:JP|US|EU|DE))\)$)");
-    bool inside = false, taken = false, enabled = true;
-    for (qsizetype begin = 0; begin < source.size();) {
-        auto end = source.indexOf('\n', begin);
-        if (end < 0)
-            end = source.size();
-        const auto line = source.mid(begin, end - begin).trimmed();
-        if (line.startsWith("#if ") || line.startsWith("#elif ")) {
-            if (inside != line.startsWith("#elif "))
-                fail("Unsupported terrain directive: " + line);
-            inside = true;
-            bool match = false;
-            for (const auto &term : line.mid(line.indexOf(' ') + 1).split("||")) {
-                const auto condition = test.match(term.trimmed());
-                if (!condition.hasMatch())
-                    fail("Unsupported terrain condition: " + term);
-                match |= condition.captured(1) == symbol;
-            }
-            enabled = match && !taken;
-            taken |= match;
-        } else if (line == "#endif" && inside) {
-            enabled = true;
-            inside = taken = false;
-        } else if (line.startsWith('#')) {
-            fail("Unsupported terrain directive: " + line);
-        }
-        if (!enabled || line.startsWith('#'))
-            source.replace(begin, end - begin, QString(end - begin, ' '));
-        begin = end + 1;
-    }
-    if (inside)
-        fail("Unterminated terrain condition");
-    return source;
-}
-
 // Strip comments without removing line breaks or offsets. Keep strings for includes.
 QString uncomment(QString data)
 {
@@ -159,35 +116,33 @@ void Project::open(const QString &folder, const QString &gameRegion,const QStrin
     next.localization=base.contains(localization.toLower())?localization.toLower():localization;
     if (!next.localization.isEmpty() && !next.localizations.contains(next.localization))
         fail("Unknown LOCALIZATION: "+localization);
-    next.index();
+    next.indexScripts(next.indexMaps());
     *this = std::move(next);
 }
 
-void Project::index()
+Project Project::currentMaps(const QString &code) const
+{
+    Project disk;
+    disk.root=root;
+    disk.region=code;
+    disk.localization=localization;
+    disk.indexMaps();
+    return disk;
+}
+
+QStringList Project::indexMaps()
 {
     auto source = [&](const QString &path) {
-        return uncomment(QString::fromUtf8(read(resolve(root, path))));
+        return mapSources.active(read(resolve(root,path)),path);
     };
-    QHash<QString, QString> assets, terrainFiles;
-    const auto graphics = source("src/graphics.c");
-    const QRegularExpression resource(
-        R"re(\b(\w+)\[\]\s*=\s*INCBIN_U8\("(graphics/maps/[^"]+)"\))re");
-    for (auto it = resource.globalMatch(graphics); it.hasNext();) {
-        const auto m = it.next();
-        if (assets.contains(m.captured(1)))
-            fail("Ambiguous graphics symbol: " + m.captured(1));
-        assets.insert(m.captured(1), m.captured(2));
-    }
-
-    const auto terrain = source("src/map_terrain.cc");
-    const QRegularExpression includeTerrain(R"re(#include\s+"(data/maps/[\w./-]+\.inc)")re");
+    mapSources.scan(root,region,localization);
+    QHash<QString, QString> terrainFiles;
     const QRegularExpression references(R"re(\{\s*\{\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*(\w+)\s*,\s*(\w+))re");
     QSet<QString> terrainSymbols;
     QMultiHash<QString,QString> triggers;
     const QRegularExpression grid(R"(\bu8\s+const\s+(\w+)\[)");
-    for (auto it = includeTerrain.globalMatch(terrain); it.hasNext();) {
-        const auto path = it.next().captured(1);
-        const auto body = uncomment(activeTerrain(read(resolve(root, path)), region));
+    for (const auto &path : mapSources.terrainIncludes) {
+        const auto body = source(path);
         for (auto ref = references.globalMatch(body); ref.hasNext();) {
             auto match = ref.next();
             for (int i : {1,2}) {
@@ -204,8 +159,8 @@ void Project::index()
         }
     }
 
-    const auto maps = source("src/map_data.cc");
-    const QRegularExpression layout(R"re(#include\s+"data/maps/([\w/-]+)/layout\.inc")re");
+    const auto &maps = mapSources.layouts;
+    const QRegularExpression layout(R"re(#\s*include\s+"data/maps/([\w/-]+)/layout\.inc")re");
     const QRegularExpression separator(R"([\s{},]+)");
     for (auto it = layout.globalMatch(maps); it.hasNext();) {
         const auto name = it.next().captured(1);
@@ -218,15 +173,23 @@ void Project::index()
         auto lookup = [&](const QString &key) -> QString {
             if (key == "nullptr")
                 return {};
-            if (!assets.contains(key))
-                fail("Unresolved map resource: " + key);
-            return asset(assets.value(key));
+            const auto it = mapSources.graphics.constFind(key);
+            if (it == mapSources.graphics.cend())
+                fail("Unresolved map resource: " + key + " in " + name);
+            const auto path = asset(it->payload);
+            if (!path.startsWith("graphics/") || QDir::cleanPath(path)!=path || path.contains('\\'))
+                fail("Invalid graphics path: "+path);
+            return mapSources.authored(root,path);
         };
         item.tiles = lookup(data[0]);
         for (int i = 1; i < 3; ++i)
             item.palettes.append(lookup(data[i]));
         for (int i = 3; i < 6; ++i)
+        {
             item.layers.append(lookup(data[i]));
+            if (def.graphicsFile.isEmpty() && !item.layers.last().isEmpty())
+                def.graphicsFile=mapSources.graphics.value(data[i]).unit;
+        }
         def.attributes = data[6];
         def.grid = data[7];
         item.terrain = terrainFiles.value(def.grid);
@@ -240,11 +203,11 @@ void Project::index()
         names << name;
     }
     if (names.isEmpty())
-        fail("No layouts found in src/map_data.cc");
+        fail("No active map layouts found");
     for (const auto &name:names)
         for (const auto &symbol:triggers.values(definitions.value(name).layout.terrain))
             if (!firstTrigger.contains(symbol)) firstTrigger.insert(symbol,name);
-    indexScripts(terrainSymbols.values());
+    return terrainSymbols.values();
 }
 
 QString Project::layoutForMap(QString token) const
@@ -285,8 +248,7 @@ void Project::indexScripts(const QStringList &terrainSymbols)
         QStringList headers;
         for (auto it=inc.globalMatch(body);it.hasNext();) {
             const auto h=it.next().captured(1);
-            if (h=="fomt_scripts"+format.header || h=="fomt_constants"+format.header ||
-                h=="fomt_callables"+format.header || h.startsWith("constants/"))
+            if (format.headers().contains(h) || h.startsWith("constants/"))
                 continue;
             headers.append(h);
         }
@@ -489,14 +451,7 @@ void Project::readTerrain(const Definition &def)
     map.grid.clear();
     if (map.terrain.isEmpty()) return;
     originalTerrain = read(resolve(root, map.terrain));
-    auto data = activeTerrain(originalTerrain, region);
-    // Preserve the byte range of each integer, including around comments.
-    static const QRegularExpression comments(R"(//[^\n]*|/\*[\s\S]*?\*/)");
-    auto raw = data;
-    for (auto i = comments.globalMatch(raw); i.hasNext();) {
-        const auto m = i.next();
-        data.replace(m.capturedStart(),m.capturedLength(),QString(m.capturedLength(),' '));
-    }
+    const auto data = mapSources.active(originalTerrain,map.terrain);
     auto reject = [&]{ fail("Unsupported terrain data: " + map.terrain); };
     const QRegularExpression header(R"(\bFieldRenderTileAttributes\s+const\s+)" +
         def.attributes + R"(\s*\[\]\s*=\s*\{)");
@@ -652,6 +607,14 @@ void Project::save(int layer)
         qToLittleEndian<quint16>(entries.constData(),entries.size(),next.data());
     }
     if (next == old) return;
+    const auto disk=currentMaps(region);
+    const auto current=disk.definitions.value(map.name);
+    const auto original=definitions.value(map.name);
+    if (current.layout.layers!=map.layers || current.layout.terrain!=map.terrain ||
+        current.layout.width!=map.width || current.layout.height!=map.height ||
+        current.layout.tiles!=map.tiles || current.grid!=original.grid ||
+        current.attributes!=original.attributes || disk.mapSources.defines!=mapSources.defines)
+        fail("Resource mapping changed. Rescan before saving: "+map.name);
     if (read(path) != old) fail("Changed on disk. Reopen the project before saving: " + relative);
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(next) != next.size() || !file.commit())

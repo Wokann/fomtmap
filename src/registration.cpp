@@ -189,13 +189,14 @@ QString Project::newEvent(const QString &label,const Warp &warp)
             !QRegularExpression("\\b"+warp.map+"\\s*=").match(QString::fromUtf8(bytes(ScriptFormat::constants(root,"maps")))).hasMatch())
             reject("Invalid target");
     } else for (const auto &region:localizations) {
+        if (!QFileInfo(root+"/text/"+region+"/script").isDir()) continue;
         auto content=QString(format.modern ? "const char %1[] =\n    \"...{Press}\";\n" :
             "mary_text_table\n{\n    const char %1[] =\n        \"...{Press}\";\n};\n").arg(text);
         changes.create("text/"+region+"/script/"+header,content.toUtf8());
     }
     QString script;
-    for (QString name:{"fomt_constants","fomt_callables","fomt_scripts"})
-        script+="#include \""+name+format.header+"\"\n";
+    for (const auto &name:format.headers())
+        script+="#include \""+name+"\"\n";
     if (warp.map.isEmpty()) script+="#include \""+header+"\"\n";
     script+="\nvoid "+symbol+"(void)\n{\n"+eventBody(warp).replace("%1",text)+"}\n";
     changes.create("data/scripts/"+symbol+format.source,script.toUtf8());
@@ -230,8 +231,7 @@ void Project::removeEvent(const QString &symbol)
         for (const auto &name:names) {
             if (definitions.value(name).layout.terrain!=file) continue;
             for (const auto &region:regions) {
-                Project check=*this;
-                check.region=region;
+                Project check=currentMaps(region);
                 check.load(name);
                 for (int n:check.map.grid) {
                     auto a=check.map.attributes.at(n);
@@ -256,8 +256,7 @@ void Project::removeEvent(const QString &symbol)
 }
 
 namespace {
-const QString dataFile="src/map_data.cc", enumFile="include/map_selection.h",
-    graphicsFile="src/graphics.c", terrainFile="src/map_terrain.cc", rulesFile="graphics_file_rules.mk";
+const QString enumFile="include/map_selection.h", rulesFile="graphics_file_rules.mk";
 QByteArray checksum(const QByteArray &block)
 {
     return QCryptographicHash::hash(block,QCryptographicHash::Sha256).toHex();
@@ -268,8 +267,9 @@ QByteArray marker(const QString &name,bool make)
 }
 void insert(QByteArray &file,const QString &name,const QByteArray &where,QByteArray body,bool make=false)
 {
-    const auto pos=file.indexOf(where);
-    if (pos<0 || file.count(where)!=1) reject("Missing or ambiguous: "+where);
+    const auto pos=where.isEmpty()?file.size():file.indexOf(where);
+    if (where.isEmpty() && !file.endsWith('\n')) reject("Expected a final newline before registration");
+    if (pos<0 || (!where.isEmpty() && file.count(where)!=1)) reject("Missing or ambiguous: "+where);
     const auto mark=marker(name,make);
     body.replace("\r\n","\n");
     auto part=mark+checksum(body)+"\n"+body+mark+"end\n";
@@ -500,11 +500,12 @@ void Project::restoreExtension(bool redo)
     if (files.isEmpty()) reject("Invalid Git backup");
     Changes edits(root);
     const auto group=extensionGroup();
-    QSet<QString> allowed{dataFile,terrainFile,"include/map_terrain.hh"};
+    QSet<QString> allowed{mapSources.layoutFile,"include/map_terrain.hh"};
     for (const auto &name:group) {
         const auto &layout=definitions.constFind(name)->layout;
         allowed.insert("data/maps/"+name+"/layout.inc");
         allowed.insert(layout.terrain);
+        allowed.insert(mapSources.terrainOwners.value(layout.terrain));
         for (const auto &layer:layout.layers) allowed.insert(layer);
     }
     QStringList conflicts;
@@ -593,7 +594,7 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
                 "    { { "+(blocked?"true":"false")+", false, 0x0000, 0x0000 } },");
         growGrid(terrain,symbol,w,h,width,height,fill);
         if (w!=width) {
-            const QStringList files=symbol.startsWith("gFomtmap_")?QStringList{dataFile,terrainFile}:
+            const QStringList files=symbol.startsWith("gFomtmap_")?QStringList{mapSources.layoutFile,mapSources.terrainOwners.value(layout.terrain)}:
                 QStringList{"include/map_terrain.hh"};
             for (const auto &file:files) changeGridDeclaration(edits.edit(file),name,symbol,w,width);
         }
@@ -604,10 +605,9 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
     ExpansionHistory history(*this);
     if (backup) history.snapshot(*this,edits,width,height);
     edits.apply(*this,name,[&](const Project &result){
-        Project check=result;
-        for (const auto &id:group) {
-            for (const QString code:{"jp","us","eu","de"}) {
-                check.region=code;
+        for (const auto &code:regions) {
+            Project check=result.currentMaps(code);
+            for (const auto &id:group) {
                 check.load(id);
                 const auto &out=check.map;
                 const int fill=fills.value(check.definitions.constFind(id)->grid,-1);
@@ -627,11 +627,14 @@ void Project::duplicateLayout(const QString &name)
     Changes changes(root);
     const auto data="data/maps/"+name, graphics="graphics/maps/"+name;
     const auto stem="gFomtmap_"+name.toLatin1()+"_";
+    const auto dataFile=mapSources.layoutFile;
+    const auto graphicsFile=definitions.value(map.name).graphicsFile;
+    if (!graphicsFile.endsWith(".c") || graphicsFile.contains(QRegularExpression(R"(\.(jp|us|eu|de)\.c$)")))
+        reject("Need a shared graphics translation unit to register layers: "+graphicsFile);
     auto &maps=changes.edit(dataFile);
     auto &ids=changes.edit(enumFile);
     auto &images=changes.edit(graphicsFile);
     auto &rules=changes.edit(rulesFile);
-    auto &terrain=changes.edit(terrainFile);
     const auto id="MAP_DATA_"+name.toUpper().toLatin1();
     if (ids.contains(id+",") || ids.contains(id+" ") || images.contains(stem)) reject(name);
     auto layout=bytes(root+"/data/maps/"+map.name+"/layout.inc");
@@ -652,10 +655,10 @@ void Project::duplicateLayout(const QString &name)
         changes.create(path,bytes(root+'/'+layer));
         declarations+="extern u8 const "+symbol+"[];\n";
         resources+="const u8 "+symbol+"[] = INCBIN_U8(\""+path.toLatin1()+".lz\");\n";
-        const auto target=layer.mid(14).toLatin1()+".lz: FOMT_LZ_ENCODE :=";
+        const auto target=layer.toLatin1()+".lz: FOMT_LZ_ENCODE :=";
         QByteArray rule;
         for (const auto &line:rules.split('\n'))
-            if (line.startsWith("$(MAP_DATA_SOURCE_DIR)/"+target) || line.startsWith("graphics/maps/"+target))
+            if (QByteArray(line).replace("$(MAP_DATA_SOURCE_DIR)/","graphics/maps/").startsWith(target))
                 rule=line.mid(line.indexOf(": FOMT_LZ_ENCODE")).trimmed();
         if (rule.isEmpty()) reject("Missing compression rule: "+layer);
         codecs+=path.toLatin1()+".lz"+rule+"\n";
@@ -674,7 +677,8 @@ void Project::duplicateLayout(const QString &name)
         const auto decl="extern FieldRenderTileAttributes const "+attrs+"[];\nextern u8 const "+grid+
             "[]["+QByteArray::number(map.width)+"];\n";
         declarations+=decl;
-        insert(terrain,name,"#include \"data/maps/farm/terrain.inc\"",
+        auto &terrain=changes.edit(mapSources.terrainOwners.value(map.terrain));
+        insert(terrain,name,{},
                "extern \"C\" {\n"+decl+"#include \""+data.toLatin1()+"/terrain.inc\"\n}\n");
     }
     changes.create(data+"/layout.inc",layout);
@@ -685,7 +689,7 @@ void Project::duplicateLayout(const QString &name)
     auto tail=maps.mid(close);
     insert(maps,name,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
     insert(ids,name,"    MAP_DATA_COUNT,","    "+id+" = "+QByteArray::number(names.size())+",\n");
-    insert(images,name,"#include \"graphics/archives/navigation_arrow/navigation_arrow.c\"",resources);
+    insert(images,name,{},resources);
     insert(rules,name,"%.lz: % $(FOMT_LZ_TOOL)",codecs,true);
     QStringList created;
     try {
@@ -707,8 +711,9 @@ void Project::removeLayout()
     if (names.size()<2 || names.last()!=name || !QRegularExpression("^[a-z][a-z0-9_]*$").match(name).hasMatch())
         reject("Only the last added layout can be removed");
     Changes changes(root);
-    QStringList files={dataFile,enumFile,graphicsFile,rulesFile};
-    if (!map.terrain.isEmpty()) files<<terrainFile;
+    const auto dataFile=mapSources.layoutFile;
+    QStringList files={dataFile,enumFile,definitions.value(name).graphicsFile,rulesFile};
+    if (!map.terrain.isEmpty()) files<<mapSources.terrainOwners.value(map.terrain);
     QRegularExpression ref("\\bMAP_DATA_"+name.toUpper()+"\\b|\\bgFomtmap_"+name+"_|(?:data|graphics)/maps/"+name+"/");
     for (const auto &file:files) {
         auto &body=changes.edit(file);

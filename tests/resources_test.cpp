@@ -1,0 +1,167 @@
+#include "project.h"
+#include "scenes.h"
+#include <QCoreApplication>
+#include "scriptformat.h"
+#include <QDirIterator>
+#include <QFile>
+#include <QRegularExpression>
+#include <QTemporaryDir>
+#include <iostream>
+#include <stdexcept>
+
+static void check(bool ok,const QString &message)
+{
+    if (!ok) throw std::runtime_error(message.toStdString());
+}
+
+// Every write targets a disposable copy, including registry and preprocessor tests.
+static void exercise(const Project &game,const QString &base)
+{
+    check(QDir().mkpath(base),base);
+    QTemporaryDir tmp(base+"/sources-XXXXXX");
+    check(tmp.isValid(),base);
+    const auto root=tmp.path();
+    auto copy=[&](QString path) {
+        const auto to=tmp.filePath(path);
+        check(QDir().mkpath(QFileInfo(to).absolutePath()) && QFile::copy(game.root+'/'+path,to),path);
+    };
+    auto read=[&](QString path) {
+        QFile f(tmp.filePath(path));
+        check(f.open(QIODevice::ReadOnly),path);
+        return f.readAll();
+    };
+    auto put=[&](QString path,QByteArray body) {
+        QFile f(tmp.filePath(path));
+        check(f.open(QIODevice::WriteOnly) && f.write(body)==body.size(),path);
+    };
+    const ScriptFormat format(game.root);
+    copy(format.table);
+    copy("include/map_selection.h");
+    copy("graphics_file_rules.mk");
+    for (auto dir:{"data/scripts","text/jp/script","text/us/script","src/parts"})
+        check(QDir().mkpath(tmp.filePath(dir)),dir);
+    for (auto dir:{"data/maps","graphics/maps"}) {
+        QDirIterator it(game.root+'/'+dir,{"*.inc","*.map","*.pal","*.bmp"},QDir::Files,QDirIterator::Subdirectories);
+        while (it.hasNext()) copy(it.next().mid(game.root.size()+1));
+    }
+    QSet<QString> units;
+    for (const auto &item:game.mapSources.graphics) units.insert(item.source);
+    for (const auto &owner:game.mapSources.terrainOwners) units.insert(owner);
+    int count=0;
+    for (const auto &unit:units)
+        check(QFile::copy(game.root+'/'+unit,tmp.filePath("src/parts/unit"+QString::number(++count)+"."+QFileInfo(unit).suffix())),unit);
+    check(QFile::copy(game.root+'/'+game.mapSources.layoutFile,tmp.filePath("src/registry.cc")),root);
+
+    Project p;
+    p.open(root,"us");
+    const auto names=p.names;
+    QString bare;
+    for (const auto &name:names) {
+        p.load(name);
+        if (p.map.terrain.isEmpty()) bare=name;
+    }
+    check(!bare.isEmpty(),"Missing preview layout");
+    for (const auto &name:QStringList{"farm",bare}) {
+        p.load(name);
+        const auto original=p.map;
+        const QString id=name==bare?"extra_intro":"extra_room";
+        p.duplicateLayout(id);
+        check(p.map.name==id && p.map.terrain.isEmpty()==original.terrain.isEmpty(),"Duplicate");
+        for (int i=0;i<3;++i)
+            check(p.map.cells[i]==original.cells[i] && p.map.layers[i].isEmpty()==original.layers[i].isEmpty(),"Layer");
+        p.removeLayout();
+        check(p.names==names,"Unregister");
+    }
+    p.load("farm");
+    const auto event=p.newEvent("Sample",{});
+    check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);
+    check(!p.textPath(event).isEmpty(),event);
+    p.removeEvent(event);
+
+    const auto layer=p.map.layers.first();
+    const auto symbol=QString::fromLatin1(read("data/maps/farm/layout.inc"))
+        .split(QRegularExpression("[\\s{},]+"),Qt::SkipEmptyParts).at(3);
+    const auto entry=p.mapSources.graphics.value(symbol);
+    auto file=read(entry.source);
+    const int pos=file.indexOf(symbol.toLatin1()+"[]");
+    check(pos>=0,symbol);
+    const auto start=file.lastIndexOf('\n',pos)+1;
+    const auto line=file.mid(start,file.indexOf(';',pos)-start+1);
+    file.replace(start,line.size(),"#include \"layer.inc\"");
+    put(entry.source,file);
+    const QString part="src/parts/layer.inc";
+    const auto alternate=layer.chopped(4)+"_alternate.map";
+    put(alternate,read(layer));
+    auto jp=line;
+    jp.replace(layer.toLatin1(),alternate.toLatin1());
+    put(part,"#if 0\n"+line+"\n#elif defined(REGION_JP)\n"+jp+"\n#else\n"+line+"\n#endif\n");
+    p.open(root,"jp");
+    p.load("farm");
+    check(p.map.layers.first()==alternate && p.mapSources.graphics.value(symbol).source==part,part);
+    const auto before=read(layer);
+    p.map.cells[0][0]^=1024;
+    const auto value=p.map.cells[0][0];
+    p.save(0);
+    p.open(root,"jp");
+    p.load("farm");
+    check(p.map.cells[0][0]==value && read(layer)==before,alternate);
+    p.open(root,"us");
+    p.load("farm");
+    check(p.map.layers.first()==layer,layer);
+    const auto tag=layer.chopped(4)+".us.map";
+    put(tag,before);
+    p.map.cells[0][0]^=1024;
+    bool refused=false;
+    try { p.save(0); }
+    catch (const std::exception &e) { refused=QByteArray(e.what()).contains("mapping changed"); }
+    check(refused && read(layer)==before,"Stale regional mapping");
+    p.open(root,"us");
+    p.load("farm");
+    check(p.map.layers.first()==tag,tag);
+    check(QDir().mkpath(tmp.filePath("text/custom/script")),"Language pack");
+    put("text/custom/localization.mk","LANGUAGE_CODE := JP\n");
+    const auto localized=layer.chopped(4)+".custom.map";
+    put(localized,before);
+    p.open(root,"us","custom");
+    p.load("farm");
+    const bool packs=read("graphics_file_rules.mk").contains("GFX_TAGS");
+    check(p.map.layers.first()==(packs?localized:tag),"Asset selection");
+    p.map.cells[0][0]^=1024;
+    p.save(0);
+    check(read(layer)==before && read(packs?localized:tag)!=before,"Localized write");
+    std::cout<<"Registration, event, split sources and regional edits OK"<<std::endl;
+    put("src/conflict.c",line);
+    try { p.open(root,"us"); }
+    catch (const std::exception &e) {
+        const QByteArray msg=e.what();
+        check(msg.contains("conflict.c:") && msg.contains("layer.inc:"),e.what());
+        return;
+    }
+    check(false,"Duplicate accepted");
+}
+
+int main(int argc,char **argv)
+{
+    QCoreApplication app(argc,argv);
+    if (argc!=3) return 2;
+    try {
+        Project game;
+        for (const auto &region:{"jp","us"}) {
+            game.open(app.arguments().at(1),region);
+            int bare=0;
+            for (const auto &name:game.names) {
+                game.load(name);
+                if (game.map.terrain.isEmpty()) ++bare;
+                check(game.render(0).size()==QSize(game.map.width*8,game.map.height*8),name);
+            }
+            game.load("farm");
+            std::cout<<region<<" layouts="<<game.names.size()<<" bare="<<bare
+                     <<" scenes="<<Scenes::read(game).patches.size()
+                     <<" scripts="<<game.scripts().size()<<std::endl;
+        }
+        exercise(game,app.arguments().at(2));
+    } catch (const std::exception &e) {
+        std::cerr<<e.what()<<std::endl;
+        return 1;
+    }
+}

@@ -86,17 +86,18 @@ QVector<int> integers(const QString &text,int limit)
 struct Resources
 {
     QString root, graphics, terrain;
+    const MapSources *sources=nullptr;
     void tiles(ScenePatch &patch,int z,const QString &symbol) const
     {
         if (symbol=="nullptr") return;
         const int count=patch.area.width()*patch.area.height();
-        Regex pattern(R"(\bu16\s+)"+symbol+
+        Regex pattern(R"(\bu16\s+(?:const\s+)?)"+symbol+
             R"re(\s*\[\]\s*(?:ALIGN\(4\)\s*)?=\s*(?:INCBIN_U16\("([^"]+)"\)|\{([^;]*)\})\s*;)re");
         const auto m=pattern.match(graphics);
         require(m.hasMatch());
         auto &out=patch.layers[z];
         if (!m.captured(1).isEmpty()) {
-            auto raw=contents(root,m.captured(1));
+            auto raw=contents(root,sources->authored(root,m.captured(1)));
             require(raw.size()==count*2);
             out.resize(count);
             qFromLittleEndian<quint16>(raw.constData(),count,out.data());
@@ -155,12 +156,16 @@ Scenes Scenes::read(const Project &base)
     auto prepare=[&]{
         if (!resources.graphics.isEmpty()) return;
         resources.root=base.root;
-        resources.graphics=text("src/graphics.c");
-        const auto terrain=text("src/map_terrain.cc");
-        resources.terrain=terrain+'\n'+text("src/field_render_resource_data.cc");
-        const Regex include(R"re(#include\s+"(data/maps/[\w./-]+\.inc)")re");
-        for (auto it=include.globalMatch(terrain);it.hasNext();) {
-            const auto path=it.next().captured(1);
+        resources.sources=&base.mapSources;
+        resources.graphics=base.mapSources.sceneTiles;
+        resources.terrain=text("src/field_render_resource_data.cc");
+        QSet<QString> owners;
+        for (const auto &path:base.mapSources.terrainIncludes) {
+            const auto owner=base.mapSources.terrainOwners.value(path);
+            if (!owners.contains(owner)) {
+                resources.terrain+='\n'+text(owner);
+                owners.insert(owner);
+            }
             if (!path.endsWith("/terrain.inc")) resources.terrain+='\n'+text(path);
         }
     };

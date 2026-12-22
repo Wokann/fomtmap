@@ -1,4 +1,5 @@
 #pragma once
+#include "mapsources.h"
 
 #include <QHash>
 #include <QImage>
@@ -30,6 +31,7 @@ public:
     QStringList localizations;
     QString textDirectory() const { return localization.isEmpty()?region:localization; }
     QStringList names;
+    MapSources mapSources;
     Layout map;
 
     void open(const QString &folder, const QString &region, const QString &localization = {});
@@ -71,7 +73,7 @@ public:
 private:
     struct Definition {
         Layout layout;
-        QString attributes, grid;
+        QString attributes, grid, graphicsFile;
     };
     QHash<QString, Definition> definitions;
     QStringList scriptNames;
@@ -86,7 +88,8 @@ private:
     qsizetype appendAt=-1;
     bool needsComma=false;
     QVector<QPair<qsizetype, qsizetype>> gridTokens;
-    void index();
+    QStringList indexMaps();
+    Project currentMaps(const QString &code) const;
     void readTerrain(const Definition &definition);
     void paintTile(QImage &image, int x, int y, quint16 entry, int palette) const;
 };
