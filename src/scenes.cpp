@@ -137,21 +137,49 @@ Scenes Scenes::read(const Project &base)
     const QString worldPath="src/world_saved_map.cc";
     const auto world=text(worldPath);
     const auto descriptors=text("src/field_render_rect_descriptors.cc");
+    // A resource stored with the base house may only be loaded after an upgrade.
+    QHash<QString,QString> ids,refreshLayouts,conditions;
+    static const Regex enumerator(R"(\b(DOOR_\w+)\s*=\s*(\d+)\b)");
+    const auto header=text("include/constants/doors.h");
+    for (auto it=enumerator.globalMatch(header);it.hasNext();) {
+        const auto m=it.next();
+        ids.insert(m.captured(2),m.captured(1));
+    }
+    static const Regex refresh(R"((?:if\s*\(([^\n]+)\)\s*)?RefreshWorldDoorPatch\(\s*this\s*,\s*(\w+)\s*\))");
+    const QString prefix="case MAP_DATA_";
+    for (auto it=refresh.globalMatch(world);it.hasNext();) {
+        const auto m=it.next();
+        const auto id=ids.value(m.captured(2),m.captured(2));
+        const auto start=world.lastIndexOf(prefix,m.capturedStart());
+        if (start<0) continue;
+        const auto name=world.mid(start+prefix.size(),world.indexOf(':',start)-start-prefix.size()).trimmed().toLower();
+        if (!base.names.contains(name)) continue;
+        refreshLayouts.insert(id,name);
+        conditions.insert(id,m.captured(1));
+    }
+    auto condition=[&](const QString &id,int i) {
+        auto result=id+" = "+QString::number(i);
+        if (!conditions.value(id).isEmpty()) result+=" · "+conditions.value(id);
+        return result;
+    };
     for (const auto &door:base.doors) {
-        if (door.file.section('/',2,2)!=base.map.name) continue;
+        const bool winter=door.winterLayout==base.map.name;
+        if (door.layout!=base.map.name && !winter) continue;
         for (int i=0;i<2;++i) {
-            const auto &state=door.states[i];
+            const auto &state=winter?door.winter[i]:door.states[i];
             ScenePatch p;
             p.door=door.id;
             p.group=door.id.mid(5).replace('_',' ');
             p.label=i?"Open":"Closed";
             p.symbol=door.id+":"+p.label;
-            p.condition=door.id+" = "+QString::number(i);
+            p.condition=condition(door.id,i);
             p.source=p.declaration=door.file;
             p.area=door.area;
             p.layers[door.layer]=state.tiles;
-            p.dictionary.append(state.terrain);
-            p.grid.fill(0,state.tiles.size());
+            if (!state.preserve) {
+                p.dictionary.append(state.terrain);
+                p.grid.fill(0,state.tiles.size());
+            }
             result.patches.append(p);
         }
     }
@@ -232,10 +260,17 @@ Scenes Scenes::read(const Project &base)
     for (auto it=pair.globalMatch(doorData);it.hasNext();) {
         const auto m=it.next();
         const auto id=m.captured(1);
-        if (base.doors.contains(id) || declarations.value(m.captured(2)).section('/',2,2)!=base.map.name) continue;
+        const auto owner=refreshLayouts.value(id,declarations.value(m.captured(2)).section('/',2,2));
+        const bool winter=owner+"_winter"==base.map.name;
+        if (base.doors.contains(id) || (owner!=base.map.name && !winter)) continue;
         for (int i=0;i<2;++i) {
+            auto token=m.captured(2+i);
+            if (winter) {
+                token.replace(i?"DoorOpenPatch":"DoorClosedPatch",i?"DoorWinterOpenPatch":"DoorWinterClosedPatch");
+                if (!declarations.contains(token) || !doorData.contains("&"+token)) continue;
+            }
             const auto before=result.patches.size();
-            add(m.captured(2+i),{id.mid(5).replace('_',' '),i?"Open":"Closed",id+" = "+QString::number(i)},
+            add(token,{id.mid(5).replace('_',' '),i?"Open":"Closed",condition(id,i)},
                 "src/map_patch_flags.cc",lineAt(doorData,m.capturedStart()),m.captured(4).toInt(nullptr,0),
                 m.captured(5).toInt(nullptr,0));
             if (result.patches.size()>before) result.patches.last().door=id;

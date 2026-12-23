@@ -36,14 +36,15 @@ public:
     MapSources mapSources;
     Layout map;
     struct Door {
-        QString id, file;
+        QString id, file, layout, winterLayout;
         QRect area;
         int layer=0;
         QByteArray original;
         struct State {
             QVector<quint16> tiles;
             Terrain terrain;
-        } states[2];
+            bool preserve=false;
+        } states[2], winter[2];
     };
     QMap<QString,Door> doors;
     void moveDoor(const QString &id,QPoint origin);

@@ -36,12 +36,13 @@ void Project::indexDoors()
 {
     static const QRegularExpression identifier("^DOOR_[A-Za-z0-9_]+$");
     static const QRegularExpression filename("^[-A-Za-z0-9_.]+\\.map$");
-    for (const auto &name:names) {
-        const auto relative="data/maps/"+name+"/doors/";
+    const QDir maps(root+"/data/maps");
+    check(maps.canonicalPath()==maps.absolutePath(),maps.path());
+    for (const auto &owner:maps.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
+        const auto relative="data/maps/"+owner+"/doors/";
         const QDir dir(root+'/'+relative);
         if (!dir.exists()) continue;
         check(dir.canonicalPath()==dir.absolutePath(),relative);
-        const auto &layout=definitions.constFind(name)->layout;
         for (const auto &file:dir.entryList({"*.json"},QDir::Files,QDir::Name)) {
             Door d;
             d.file=relative+file;
@@ -49,7 +50,12 @@ void Project::indexDoors()
             const auto obj=QJsonDocument::fromJson(d.original).object();
             d.id=obj.value("door").toString();
             check(identifier.match(d.id).hasMatch() && !doors.contains(d.id),d.file+": door "+d.id);
-            check(obj.value("layout").toString()=="MAP_DATA_"+name.toUpper(),d.file+": layout");
+            // The resource directory can be shared by several upgrade levels.
+            const auto layoutId=obj.value("layout").toString();
+            const auto name=layoutId.mid(9).toLower();
+            check(layoutId=="MAP_DATA_"+name.toUpper() && definitions.contains(name),d.file+": layout");
+            const auto &layout=definitions.constFind(name)->layout;
+            d.layout=name;
             const auto pos=pairOf(obj,"originTiles"), size=pairOf(obj,"sizeTiles");
             check(size.x()>0 && size.y()>0 && pos.x()<=layout.width-size.x() &&
                   pos.y()<=layout.height-size.y(),d.file+": bounds");
@@ -57,9 +63,8 @@ void Project::indexDoors()
             d.layer=obj.value("layer").toInt(-1);
             check(d.layer>=0 && d.layer<3 && !layout.layers.at(d.layer).isEmpty() &&
                   !layout.terrain.isEmpty(),d.file+": layer or terrain");
-            for (int i=0;i<2;++i) {
-                const auto state=obj.value(i?"open":"closed").toObject();
-                auto &out=d.states[i];
+            auto readState=[&](const QJsonObject &variant,int i,Door::State &out,bool winter){
+                const auto state=variant.value(i?"open":"closed").toObject();
                 const auto path=state.value("tilemap").toString();
                 check(filename.match(path).hasMatch(),d.file+": tilemap");
                 const auto raw=readAsset(dir.filePath(path));
@@ -68,8 +73,9 @@ void Project::indexDoors()
                 out.tiles.resize(count);
                 qFromLittleEndian<quint16>(raw.constData(),count,out.tiles.data());
                 const auto terrain=state.value("terrain").toString();
-                check(terrain==(i?"clear":"blocked") && state.contains("interact")==!i,
-                      d.file+": terrain or interaction");
+                out.preserve=terrain=="preserve";
+                check((out.preserve || (!winter && terrain==(i?"clear":"blocked"))) &&
+                      state.contains("interact")==(!i && !out.preserve),d.file+": terrain or interaction");
                 out.terrain.blocked=terrain=="blocked";
                 if (state.contains("interact")) {
                     const auto script=state.value("interact").toString();
@@ -79,6 +85,19 @@ void Project::indexDoors()
                     if (!firstTrigger.contains(script)) firstTrigger.insert(script,name);
                     eventSites[script]<<d.file+":"+QString::number(1+d.original.left(d.original.indexOf(script.toUtf8())).count('\n'));
                 }
+            };
+            for (int i=0;i<2;++i) readState(obj,i,d.states[i],false);
+            if (obj.contains("winter")) {
+                const auto winter=obj.value("winter").toObject();
+                const auto token=winter.value("layout").toString();
+                const auto target=token.mid(9).toLower();
+                check(token=="MAP_DATA_"+target.toUpper() && target!=name && definitions.contains(target),
+                      d.file+": winter layout");
+                const auto &other=definitions.constFind(target)->layout;
+                check(QRect(0,0,other.width,other.height).contains(d.area) && !other.layers.at(d.layer).isEmpty(),
+                      d.file+": winter bounds or layer");
+                d.winterLayout=target;
+                for (int i=0;i<2;++i) readState(winter,i,d.winter[i],true);
             }
             doors.insert(d.id,d);
         }

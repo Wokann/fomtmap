@@ -76,7 +76,7 @@ static void exercise(const Project &game,const QString &base)
     const auto event=p.newEvent("Sample",{});
     check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);
     check(!p.textPath(event).isEmpty(),event);
-    const QString folder="data/maps/farm/doors/";
+    const QString folder="data/maps/shared/doors/";
     check(QDir().mkpath(tmp.filePath(folder)),folder);
     const auto doorFile=folder+"sample.json";
     const QByteArray data=QByteArray(R"({
@@ -109,6 +109,38 @@ static void exercise(const Project &game,const QString &base)
     bool stale=false;
     try { p.moveDoor("DOOR_SAMPLE",{7,8}); } catch (const std::exception &) { stale=true; }
     check(stale && read(doorFile)==data,"Stale door edit");
+    put(doorFile,QByteArray(data).replace("\"clear\"","\"preserve\""));
+    p.open(root,"us");
+    p.load("farm");
+    const auto bathroom=Scenes::read(p);
+    check(bathroom.patches[0].dictionary.first().interact==event &&
+          bathroom.patches[1].grid.isEmpty(),"Preserve open terrain");
+    put(folder+"c.map",QByteArray::fromHex("05100610"));
+    put(folder+"d.map",QByteArray::fromHex("07100810"));
+    put(doorFile,R"({
+        "layout":"MAP_DATA_FARM", "door":"DOOR_SAMPLE",
+        "originTiles":[1,2], "sizeTiles":[2,1], "layer":1,
+        "closed":{"tilemap":"a.map","terrain":"preserve"},
+        "open":{"tilemap":"b.map","terrain":"preserve"},
+        "winter":{"layout":"MAP_DATA_FARM_WINTER",
+                  "closed":{"tilemap":"c.map","terrain":"preserve"},
+                  "open":{"tilemap":"d.map","terrain":"preserve"}}
+    })");
+    p.open(root,"us");
+    for (const QString name:{"farm","farm_winter"}) {
+        p.load(name);
+        const auto pair=Scenes::read(p);
+        check(pair.patches.size()==2,"Seasonal pair");
+        for (int i=0;i<2;++i) {
+            const auto view=pair.compose(p.map,{i});
+            check(view.cells[1][2*view.width+1]==(name=="farm"?0x1001:0x1005)+2*i &&
+                  view.grid==p.map.grid && view.attributes.size()==p.map.attributes.size() &&
+                  pair.patches[i].dictionary.isEmpty(),"Seasonal tiles without terrain overrides");
+        }
+    }
+    p.moveDoor("DOOR_SAMPLE",{4,5});
+    p.load("farm");
+    check(Scenes::read(p).patches.first().area.topLeft()==QPoint(4,5),"Shared seasonal position");
     for (auto bad:{QByteArray(data).replace("a.map","../a.map"),QByteArray(data).replace("[1, 2]","[999, 1]")}) {
         put(doorFile,bad);
         bool rejected=false;

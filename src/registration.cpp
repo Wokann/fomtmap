@@ -137,9 +137,14 @@ const QStringList regions={"jp","us","eu","de"};
 void Project::moveDoor(const QString &id,QPoint origin)
 {
     const auto d=doors.value(id);
-    if (d.file.isEmpty() || d.file.section('/',2,2)!=map.name || origin.x()>255 || origin.y()>255 ||
+    if (d.file.isEmpty() || (d.layout!=map.name && d.winterLayout!=map.name) || origin.x()>255 || origin.y()>255 ||
         !QRect(0,0,map.width,map.height).contains(QRect(origin,d.area.size())))
         reject("Invalid door placement: "+id);
+    for (const auto &name:{d.layout,d.winterLayout}) {
+        if (name.isEmpty()) continue;
+        const auto &layout=definitions.constFind(name)->layout;
+        if (!QRect(0,0,layout.width,layout.height).contains(QRect(origin,d.area.size()))) reject(name);
+    }
     Changes changes(root);
     auto &raw=changes.edit(d.file);
     if (raw!=d.original) reject("Door changed. Rescan before saving: "+d.file);
