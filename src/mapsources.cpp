@@ -179,7 +179,7 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         }
         for (auto i=inc.globalMatch(text);i.hasNext();) {
             const auto path=i.next().captured(1);
-            if (path.startsWith("generated/maps/") && path.endsWith("/terrain.inc")) {
+            if (path.startsWith("generated/maps/") && (path.endsWith("/terrain.inc") || path.endsWith(".terrain.inc"))) {
                 const auto json="data/maps/"+path.mid(15).chopped(3)+"json";
                 if (terrainOwners.contains(json)) fail("Duplicate terrain include: "+path);
                 terrainOwners.insert(json,file);

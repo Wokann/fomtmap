@@ -771,6 +771,42 @@ static void appendTerrain(QByteArray &data,const Terrain &t)
     if (QJsonDocument::fromJson(data).object()!=obj) reject("Invalid terrain attribute");
 }
 
+void Project::setSceneTerrain(QString placement,QString symbol,QPoint cell,Terrain value)
+{
+    for (const auto &s:{value.step,value.interact})
+        if (!s.isEmpty() && !sources.contains(s)) reject("Unknown event: "+s);
+    for (const auto &p:fixedScenes.value(map.name)) {
+        if (p.placement!=placement || p.symbol!=symbol) continue;
+        const auto path=p.terrainFile;
+        if (path.isEmpty() || !QRect(QPoint(),p.area.size()).contains(cell)) reject("Invalid scene terrain cell");
+        auto matches=[&](const Terrain &a){
+            return a.blocked==value.blocked && a.water==value.water && a.step==value.step && a.interact==value.interact;
+        };
+        const int width=p.area.width(),i=cell.y()*width+cell.x();
+        if (matches(p.dictionary.at(p.grid.at(i)))) return;
+        const int index=std::find_if(p.dictionary.begin(),p.dictionary.end(),matches)-p.dictionary.begin();
+        if (index>=256) reject("Scene terrain table full");
+        Changes edits(root);
+        auto &raw=edits.edit(path);
+        if (raw!=sceneTerrainBytes.value(path)) reject("Changed on disk: "+path);
+        // Keep the full source grid even when editing a shorter winter view.
+        QByteArray cells;
+        for (const auto &row:QJsonDocument::fromJson(raw).object()["grid"].toArray())
+            for (const auto &n:row.toArray()) cells.append(char(n.toInt()));
+        cells[i]=char(index);
+        if (index==p.dictionary.size()) appendTerrain(raw,value);
+        writeGrid(raw,{},cells,width);
+        edits.apply(*this,map.name,[&](const Project &updated){
+            for (const auto &other:updated.fixedScenes.value(map.name))
+                if (other.placement==placement && other.symbol==symbol && other.terrainFile==path &&
+                    other.area==p.area && other.grid.value(i)==index && matches(other.dictionary.value(index))) return;
+            reject("Scene terrain verification failed: "+path);
+        });
+        return;
+    }
+    reject("Unknown scene: "+placement);
+}
+
 void Project::saveBinaryTerrain()
 {
     if (map.grid.size()!=originalGrid.size()) reject("Terrain dimensions changed");

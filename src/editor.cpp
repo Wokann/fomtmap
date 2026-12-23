@@ -1069,7 +1069,68 @@ QWidget *Editor::inspector()
             flip->setEnabled(move->isEnabled());
             break;
         }
+        QAction *terrain=nullptr;
+        if (!patch.terrainFile.isEmpty()) {
+            terrain=menu.addAction(t("Edit scene terrain"));
+            terrain->setEnabled(move->isEnabled());
+        }
         auto chosen=menu.exec(sceneList->viewport()->mapToGlobal(point));
+        if (chosen && chosen==terrain) {
+            QDialog dialog(this);
+            dialog.setWindowTitle(terrain->text());
+            QFormLayout form(&dialog);
+            QStringList users;
+            for (const auto &list:project.fixedScenes)
+                for (const auto &other:list)
+                    if (other.terrainFile==patch.terrainFile) users<<other.symbol;
+            form.addRow(new QLabel(patch.terrainFile+"\n"+users.join("\n")));
+            form.addRow(new QLabel(t("Coordinates start at the scene origin. All uses of this file will change.")));
+            QSpinBox x,y;
+            x.setRange(0,patch.area.width()-1);
+            y.setRange(0,patch.area.height()-1);
+            form.addRow("X",&x);
+            form.addRow("Y",&y);
+            QComboBox attr,step,use;
+            QCheckBox blocked(t("Blocked")),water(t("Water"));
+            for (auto box:{&step,&use}) {
+                box->addItem("");
+                box->addItems(project.scripts());
+                box->setEditable(true);
+                box->setInsertPolicy(QComboBox::NoInsert);
+                box->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                box->setMinimumContentsLength(40);
+            }
+            for (int i=0;i<patch.dictionary.size();++i) attr.addItem(QString::number(i));
+            form.addRow(t("Terrain"),&attr);
+            form.addRow(&blocked,&water);
+            form.addRow(t("Step"),&step);
+            form.addRow(t("Use"),&use);
+            auto fill=[&]{
+                const auto a=patch.dictionary.at(attr.currentIndex());
+                blocked.setChecked(a.blocked);
+                water.setChecked(a.water);
+                step.setCurrentText(a.step);
+                use.setCurrentText(a.interact);
+            };
+            auto select=[&]{
+                attr.setCurrentIndex(patch.grid.at(y.value()*patch.area.width()+x.value()));
+                fill();
+            };
+            connect(&attr,&QComboBox::currentIndexChanged,&dialog,fill);
+            connect(&x,&QSpinBox::valueChanged,&dialog,select);
+            connect(&y,&QSpinBox::valueChanged,&dialog,select);
+            select();
+            QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+            form.addRow(&buttons);
+            connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+            connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            if (dialog.exec()) try {
+                project.setSceneTerrain(patch.placement,patch.symbol,{x.value(),y.value()},
+                    {blocked.isChecked(),water.isChecked(),step.currentText(),use.currentText()});
+                rescan();
+            } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+            return;
+        }
         if (chosen && chosen==flip) {
             QDialog dialog(this);
             dialog.setWindowTitle(t("Flip scene tile"));

@@ -210,6 +210,21 @@ void Project::indexScenes()
         }
     }
     if (sceneBytes.isEmpty()) return;
+    QHash<QString,QString> terrainFiles;
+    for (const auto &path:mapSources.terrainOwners.keys()) {
+        if (!path.endsWith(".terrain.json")) continue;
+        sceneCheck(QFileInfo(root+'/'+path).canonicalFilePath()==root+'/'+path,path);
+        const auto raw=contents(root,path);
+        const auto obj=QJsonDocument::fromJson(raw).object();
+        sceneCheck(obj["attributes"].isObject() && obj["grid"].isArray(),path);
+        MapSources::attributeEnd(raw,path);
+        for (const auto &key:{"attributesSymbol","gridSymbol"}) {
+            const auto symbol=sceneSymbol(obj[key],path);
+            sceneCheck(!terrainFiles.contains(symbol),path+" duplicate "+symbol);
+            terrainFiles.insert(symbol,path);
+        }
+        sceneTerrainBytes.insert(path,raw);
+    }
     Resources resources;
     resources.root=root;
     resources.sources=&mapSources;
@@ -243,8 +258,35 @@ void Project::indexScenes()
             }
             auto dict=sceneSymbol(obj.value("terrainAttributes"),site,true);
             auto grid=sceneSymbol(obj.value("terrainGrid"),site,true);
-            try { resources.attributes(p,dict,grid); }
-            catch (const std::runtime_error &) { sceneCheck(false,site+": "+dict+" / "+grid); }
+            if (terrainFiles.contains(dict) || terrainFiles.contains(grid)) {
+                p.terrainFile=terrainFiles.value(grid);
+                const auto path=p.terrainFile;
+                const auto obj=QJsonDocument::fromJson(sceneTerrainBytes.value(path)).object();
+                sceneCheck(obj["attributesSymbol"]==dict && obj["gridSymbol"]==grid,site+" "+dict+" / "+grid);
+                for (const auto &entry:MapSources::attributeRows(obj)) {
+                    const auto a=entry.toObject();
+                    sceneCheck(a["blocksMovement"].isBool() && a["water"].isBool(),path);
+                    for (auto key:{"step","interact"})
+                        sceneCheck(a[key].isNull() || sources.contains(a[key].toString()),path+" "+key+" "+a[key].toString());
+                    p.dictionary.append(Terrain{a["blocksMovement"].toBool(),a["water"].toBool(),
+                                                a["step"].toString(),a["interact"].toString()});
+                }
+                sceneCheck(!p.dictionary.isEmpty() && p.dictionary.size()<=256,path);
+                const auto rows=obj["grid"].toArray();
+                sceneCheck(rows.size()>=size.y(),site+" "+path);
+                for (const auto &row:rows) {
+                    const auto cells=row.toArray();
+                    sceneCheck(cells.size()==size.x(),site+" "+path);
+                    for (const auto &cell:cells) {
+                        const int n=cell.toInt(-1);
+                        sceneCheck(n>=0 && n<p.dictionary.size(),path+" grid");
+                        if (p.grid.size()<size.x()*size.y()) p.grid.append(n);
+                    }
+                }
+            } else {
+                try { resources.attributes(p,dict,grid); }
+                catch (const std::runtime_error &) { sceneCheck(false,site+": "+dict+" / "+grid); }
+            }
             visual(*this,p,obj);
             symbols.insert(p.symbol,p);
         }

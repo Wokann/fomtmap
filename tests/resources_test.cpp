@@ -48,7 +48,7 @@ static void exercise(const Project &game,const QString &base)
     for (auto dir:{"data/scripts","text/jp/script","text/us/script","src/parts"})
         check(QDir().mkpath(tmp.filePath(dir)),dir);
     for (auto dir:{"data/maps","graphics/maps"}) {
-        QDirIterator it(game.root+'/'+dir,{"*.inc","*.map","*.pal","*.bmp"},QDir::Files,QDirIterator::Subdirectories);
+        QDirIterator it(game.root+'/'+dir,{"*.inc","*.map","*.pal","*.bmp","*.terrain.json"},QDir::Files,QDirIterator::Subdirectories);
         while (it.hasNext()) copy(it.next().mid(game.root.size()+1));
     }
     QSet<QString> units;
@@ -368,7 +368,25 @@ static void exercise(const Project &game,const QString &base)
     check(read(fileName)==QByteArray(scene).replace("[1,2]","[4,5]"),"Unrelated scene edits");
     p.flipSceneCell("TEST","gTestPatch",1,{0,0},true,false);
     check(read("data/maps/farm/scenes/trial.map")==QByteArray::fromHex("0124"),"Scene flip");
-    for (auto bad:{QByteArray(scene).replace("gTestLayer","gMissingLayer"),
+    const QString terrainPath="data/maps/farm/scenes/trial/test.terrain.json";
+    check(QDir().mkpath(QFileInfo(tmp.filePath(terrainPath)).path()),terrainPath);
+    put(terrainPath,R"({"attributesSymbol":"testAttrs","gridSymbol":"testGrid",
+        "attributes":{"0":{"blocksMovement":false,"water":false,"step":null,"interact":null}},
+        "grid":[[0],[0]]})");
+    put("src/test_scene.cc","#include \"generated/maps/farm/scenes/trial/test.terrain.inc\"\n");
+    auto withTerrain=QByteArray(scene).replace("\"terrainAttributes\":null","\"terrainAttributes\":\"testAttrs\"")
+                                     .replace("\"terrainGrid\":null","\"terrainGrid\":\"testGrid\"");
+    put(fileName,withTerrain);
+    p.open(root,"us");
+    p.load("farm");
+    p.setSceneTerrain("TEST","gTestPatch",{0,0},{true,false,{},{}});
+    const auto changed=QJsonDocument::fromJson(read(terrainPath)).object();
+    check(changed["grid"].toArray()==QJsonArray{QJsonArray{1},QJsonArray{0}} &&
+          changed["attributes"].toObject().size()==2,"Scene terrain cropped or merged");
+    p.setSceneTerrain("TEST","gTestPatch",{0,0},{false,false,{},{}});
+    check(QJsonDocument::fromJson(read(terrainPath)).object()["attributes"].toObject().size()==2,"Scene attribute reuse");
+    for (auto bad:{QByteArray(withTerrain).replace("testGrid","missingGrid"),
+                   QByteArray(scene).replace("gTestLayer","gMissingLayer"),
                    QByteArray(scene).replace("[\"gTestPatch\"]","[\"gMissingPatch\"]"),
                    QByteArray(scene).replace("MAP_DATA_FARM","MAP_DATA_BAD"),
                    QByteArray(scene).replace("[1,2]","[255,255]")}) {

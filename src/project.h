@@ -30,6 +30,7 @@ struct Layout {
 struct ScenePatch {
     QString symbol, group, label, condition, source, declaration;
     QString door,placement;
+    QString terrainFile;
     QString layerFiles[3];
     QRect area;
     QVector<quint16> layers[3];
@@ -64,6 +65,8 @@ public:
     QMap<QString,Door> doors;
     void moveDoor(const QString &id,QPoint origin);
     void moveScene(const QString &id,QPoint origin);
+    void setSceneTerrain(QString placement,QString symbol,QPoint cell,Terrain value);
+    QHash<QString,QByteArray> sceneTerrainBytes;
     void flipSceneCell(QString placement,QString symbol,int z,QPoint cell,bool horizontal,bool vertical);
     QHash<QString,QList<ScenePatch>> fixedScenes;
     QHash<QString,QString> placementFiles;
