@@ -1,4 +1,10 @@
 {
+  "Fixed save slots": "Save slots are fixed. Adding and deleting are disabled.",
+  "Change item": "Change item",
+  "Move only": "Move only",
+  "Reserved for fall apples": "Reserved for fall apples",
+  "No durability": "No durability",
+  "Durability %1": "Durability %1",
   "@name": "English",
   "File": "File",
   "Move door overlay": "Move door overlay",

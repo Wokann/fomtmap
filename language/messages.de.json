@@ -1,4 +1,10 @@
 {
+  "Fixed save slots": "Feste Speicherplätze. Hinzufügen und Löschen gesperrt.",
+  "Change item": "Objekt ändern",
+  "Move only": "Nur verschieben",
+  "Reserved for fall apples": "Für Herbstäpfel reserviert",
+  "No durability": "Keine Haltbarkeit",
+  "Durability %1": "Haltbarkeit %1",
   "@name": "Deutsch",
   "File": "Datei",
   "Move door overlay": "Türebene verschieben",

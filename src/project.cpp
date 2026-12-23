@@ -1,4 +1,5 @@
 #include "project.h"
+#include "fieldtable.h"
 #include "scriptformat.h"
 
 #include <QDir>
@@ -131,6 +132,8 @@ void Project::open(const QString &folder, const QString &gameRegion,const QStrin
     if (!next.localization.isEmpty() && !next.localizations.contains(next.localization))
         fail("Unknown LOCALIZATION: "+localization);
     next.indexScripts(next.indexMaps());
+    const auto items=FieldTable::read(next.root);
+    if (!items.error.isEmpty()) fail(items.error);
     *this = std::move(next);
 }
 

@@ -2295,7 +2295,7 @@ void Editor::changeField(QString slot,QString kind,int season,QPoint pos)
 void Editor::updateDirty()
 {
     int count=int(mary->modified())+int(regional->modified());
-    count+=(fields.source!=originalFields.source)+(fields.header!=originalFields.header);
+    count+=fields.changes(originalFields);
     for (int i=-1;i<3;++i) count+=dirty(i);
     saveButton->setEnabled(count>0);
     changed->setText(count?t("%1 modified files").arg(count):QString());
@@ -2349,7 +2349,7 @@ bool Editor::canLeave(bool keepScript)
     if (!closeRoute()) return false;
     if (painting) return false;
     if (!saveButton->isEnabled()) return true;
-    if (keepScript && fields.source==originalFields.source && fields.header==originalFields.header &&
+    if (keepScript && !fields.changes(originalFields) &&
         !dirty(-1) && !dirty(0) && !dirty(1) && !dirty(2)) return true;
     const auto answer=QMessageBox::question(this,t("Unsaved changes"),t("Save changes to %1?").arg(project.map.name),
         QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);

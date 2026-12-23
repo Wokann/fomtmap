@@ -958,7 +958,11 @@ private slots:
             source.open(game,"jp");
             copy(source.mapSources.registry);
             for (const auto &path:source.mapSources.layoutPaths) copy(path);
-            for (const auto &path:source.mapSources.locationPaths) copy(path);
+            for (const auto &path:source.mapSources.locationPaths) {
+                copy(path);
+                const auto items=QFileInfo(path).path()+"/field_items.json";
+                if (QFileInfo::exists(game+'/'+items)) copy(items);
+            }
             for (const auto &path:terrainFiles(source.mapSources)) copy(path);
         }
         QVERIFY(QDir().mkpath(tmp.filePath("data/scripts")));
@@ -978,24 +982,32 @@ private slots:
             QString slot;
             const QSize bounds(1400,1000);
             const QString hill="MAP_MOTHERS_HILL_MIDDLE";
-            QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{8,8},bounds),QString());
-            QCOMPARE(slot,"FIELD_ITEM_SPRING_SLOT_26");
-            trial.save(tmp.path(),initial);
-            auto added=FieldTable::read(tmp.path());
-            QVERIFY(added.valid);
-            QCOMPARE(added.rows.size(),initial.rows.size()+1);
-            QCOMPARE(added.rows[26].area.topLeft(),QPoint(8,8));
-            QCOMPARE(added.rows[27].slot,initial.rows[26].slot);
-            QVERIFY_EXCEPTION_THROWN(trial.save(tmp.path(),initial),std::runtime_error);
-            QCOMPARE(trial.change(slot,hill,{},0,{},bounds),QString());
-            QCOMPARE(trial.rows[26].map,"MAP_NONE");
-            slot.clear();
-            QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{24,8},bounds),QString());
-            QCOMPARE(slot,"FIELD_ITEM_SPRING_SLOT_26");
-            slot.clear();
-            QCOMPARE(trial.change(slot,hill,"MOON_DROP",2,{8,8},bounds),"No compatible save slot");
-            QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{232,136},bounds),"Field items overlap");
-            initial.save(tmp.path(),added);
+            if (trial.fixedSlots()) {
+                QVERIFY(!trial.change(slot,hill,"MOON_DROP",0,{8,8},bounds).isEmpty());
+                slot=initial.rows.first().slot;
+                QVERIFY(!trial.change(slot,hill,{},0,{},bounds).isEmpty());
+                QVERIFY(!trial.change(slot,hill,"MOON_DROP",0,{1399,0},bounds).isEmpty());
+                QVERIFY(!trial.changes(initial));
+            } else {
+                QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{8,8},bounds),QString());
+                QCOMPARE(slot,"FIELD_ITEM_SPRING_SLOT_26");
+                trial.save(tmp.path(),initial);
+                auto added=FieldTable::read(tmp.path());
+                QVERIFY(added.valid);
+                QCOMPARE(added.rows.size(),initial.rows.size()+1);
+                QCOMPARE(added.rows[26].area.topLeft(),QPoint(8,8));
+                QCOMPARE(added.rows[27].slot,initial.rows[26].slot);
+                QVERIFY_EXCEPTION_THROWN(trial.save(tmp.path(),initial),std::runtime_error);
+                QCOMPARE(trial.change(slot,hill,{},0,{},bounds),QString());
+                QCOMPARE(trial.rows[26].map,"MAP_NONE");
+                slot.clear();
+                QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{24,8},bounds),QString());
+                QCOMPARE(slot,"FIELD_ITEM_SPRING_SLOT_26");
+                slot.clear();
+                QCOMPARE(trial.change(slot,hill,"MOON_DROP",2,{8,8},bounds),"No compatible save slot");
+                QCOMPARE(trial.change(slot,hill,"MOON_DROP",0,{232,136},bounds),"Field items overlap");
+                initial.save(tmp.path(),added);
+            }
             Editor ui("en");
             ui.show();
             QVERIFY(ui.openProject(tmp.path(),"jp","mothers_hill_middle"));
@@ -1045,20 +1057,31 @@ private slots:
             auto menu=ui.findChild<QMenu*>("fieldMenu");
             QVERIFY(menu && menu->actions().size()==4);
             menu->hide();
-            menu->actions()[1]->trigger();
-            save->click();
-            QCOMPARE(FieldTable::read(tmp.path()).rows[0].map,"MAP_NONE");
-            QTimer::singleShot(0,[]{
+            if (!initial.fixedSlots()) {
+                menu->actions()[1]->trigger();
+                save->click();
+                QCOMPARE(FieldTable::read(tmp.path()).rows[0].map,"MAP_NONE");
+            } else QVERIFY(!menu->actions()[0]->isEnabled());
+            const bool fixed=initial.fixedSlots();
+            QTimer::singleShot(0,[fixed]{
                 if (auto dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
                     auto boxes=dlg->findChildren<QComboBox*>();
-                    boxes[1]->setCurrentIndex(boxes[1]->findData("MOON_DROP"));
+                    boxes[1]->setCurrentIndex(boxes[1]->findData(fixed?"BLUE_GRASS":"MOON_DROP"));
                     dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
                     if (dlg->isVisible()) dlg->reject();
                 }
             });
-            menu->actions()[0]->trigger();
+            menu->actions()[fixed?1:0]->trigger();
             save->click();
             QCOMPARE(FieldTable::read(tmp.path()).rows[0].map,hill);
+            if (fixed) {
+                const auto edited=FieldTable::read(tmp.path());
+                QCOMPARE(edited.rows.first().kind,"BLUE_GRASS");
+                QCOMPARE(edited.rows.first().slot,initial.rows.first().slot);
+                QCOMPARE(edited.changes(initial),1);
+                QCOMPARE(edited.header,initial.header);
+                QCOMPARE(edited.source,initial.source);
+            }
         }
         Project p;
         p.open(tmp.path(),"jp");

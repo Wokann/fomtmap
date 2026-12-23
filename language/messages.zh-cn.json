@@ -1,4 +1,10 @@
 {
+  "Fixed save slots": "存档槽位固定，不能增删",
+  "Change item": "更换场地物品",
+  "Move only": "仅可移动",
+  "Reserved for fall apples": "秋季苹果专用槽位",
+  "No durability": "无耐久度",
+  "Durability %1": "耐久度 %1",
   "@name": "简体中文",
   "File": "文件",
   "Move door overlay": "移动门覆盖层",
