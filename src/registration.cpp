@@ -300,15 +300,22 @@ void Project::removeEvent(const QString &symbol)
         auto &terrain=changes.edit(file);
         if (mapSources.terrainRecords.contains(file)) {
             auto obj=QJsonDocument::fromJson(terrain).object();
-            auto attrs=obj.value("attributes").toArray();
+            auto attrs=MapSources::attributeRows(obj);
             for (int i=0;i<attrs.size();++i) {
                 auto entry=attrs.at(i).toObject();
                 for (QString field:{"step","interact"})
                     if (entry.value(field).toString()==symbol) entry.insert(field,QJsonValue::Null);
                 attrs.replace(i,entry);
             }
-            obj.insert("attributes",attrs);
-            terrain=QJsonDocument(obj).toJson();
+            if (obj.value("attributes").isObject()) {
+                QJsonObject numbered;
+                for (int i=0;i<attrs.size();++i) numbered.insert(QString::number(i),attrs.at(i));
+                obj.insert("attributes",numbered);
+            } else obj.insert("attributes",attrs);
+            auto updated=QString::fromUtf8(terrain);
+            updated.replace(QRegularExpression("\""+QRegularExpression::escape(symbol)+"\""),"null");
+            if (QJsonDocument::fromJson(updated.toUtf8()).object()!=obj) reject("Ambiguous event: "+file);
+            terrain=updated.toUtf8();
             if (!terrain.contains(symbol.toLatin1())) refs.removeAll(site);
             continue;
         }
@@ -631,15 +638,68 @@ void Project::restoreExtension(bool redo)
     });
 }
 
+// Replace exactly one numeric array. The descriptor and other regions keep
+// their original byte order, indentation and line endings.
+static void writeGrid(QByteArray &data,QString code,const QByteArray &cells,int width)
+{
+    const auto key=code.isEmpty()?QString("grid"):code;
+    const auto text=QString::fromLatin1(data);
+    const auto match=QRegularExpression("\""+QRegularExpression::escape(key)+"\"\\s*:\\s*\\[").match(text);
+    if (!match.hasMatch() || width<=0 || cells.isEmpty() || cells.size()%width) reject("Invalid grid: "+key);
+    const auto start=match.capturedEnd()-1;
+    qsizetype end=start+1;
+    int depth=1;
+    while (end<data.size() && depth>0) {
+        const auto c=data.at(end++);
+        if (c=='[') ++depth;
+        if (c==']') --depth;
+    }
+    if (depth) reject("Unclosed grid: "+key);
+    int maximum=0;
+    for (unsigned char c:cells) maximum=qMax(maximum,int(c));
+    const int digits=QByteArray::number(maximum).size();
+    const auto nl=newline(data);
+    const QByteArray indent(code.isEmpty()?4:8,' ');
+    QByteArray body="[";
+    for (int i=0;i<cells.size();++i) {
+        if (i%width==0) {
+            if (i) body+="],";
+            body+=nl+indent+"    [";
+        } else body+=", ";
+        body+=QByteArray::number(uchar(cells.at(i))).rightJustified(digits);
+    }
+    body+="]"+nl+indent+"]";
+    data.replace(start,end-start,body);
+}
+
 static void appendTerrain(QByteArray &data,const Terrain &t)
 {
     auto obj=QJsonDocument::fromJson(data).object();
-    auto rows=obj.value("attributes").toArray();
+    auto rows=MapSources::attributeRows(obj);
+    const bool numbered=obj.value("attributes").isObject();
+    const auto key=QString::number(rows.size());
     auto event=[](QString s){return s.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(s);};
     rows.append(QJsonObject{{"blocksMovement",t.blocked},{"water",t.water},
                             {"step",event(t.step)},{"interact",event(t.interact)}});
-    obj.insert("attributes",rows);
-    data=QJsonDocument(obj).toJson();
+    if (numbered) {
+        auto table=obj.value("attributes").toObject();
+        table.insert(key,rows.last());
+        obj.insert("attributes",table);
+    } else obj.insert("attributes",rows);
+    const auto start=data.indexOf("\"attributes\"");
+    const auto end=numbered?MapSources::attributeEnd(data,"terrain"):data.indexOf(']',start);
+    const auto last=data.lastIndexOf('}',end-1);
+    if (start<0 || last<=start || end<=last) reject("Invalid attributes");
+    auto script=[](QString s)->QByteArray{return s.isEmpty()?QByteArray("null"):"\""+s.toLatin1()+"\"";};
+    QByteArray row=",\n        ";
+    if (numbered) row+="\""+key.toLatin1()+"\": ";
+    row+="{\n            \"blocksMovement\": ";
+    row+=t.blocked?"true":"false";
+    row+=",\n            \"water\": ";
+    row+=t.water?"true":"false";
+    row+=",\n            \"step\": "+script(t.step)+",\n            \"interact\": "+script(t.interact)+"\n        }";
+    data.insert(last+1,row.replace("\n",newline(data)));
+    if (QJsonDocument::fromJson(data).object()!=obj) reject("Invalid terrain attribute");
 }
 
 void Project::saveBinaryTerrain()
@@ -647,7 +707,8 @@ void Project::saveBinaryTerrain()
     if (map.grid.size()!=originalGrid.size()) reject("Terrain dimensions changed");
     Changes edits(root);
     auto &table=edits.edit(map.terrain);
-    auto &grid=edits.edit(gridFile);
+    const bool embedded=gridFile==map.terrain;
+    auto grid=embedded?originalGrid:edits.edit(gridFile);
     if (table!=originalTerrain || grid!=originalGrid) reject("Terrain changed: "+map.terrain);
     int count=savedAttributes;
     for (int i=0;i<map.grid.size();++i) {
@@ -658,6 +719,10 @@ void Project::saveBinaryTerrain()
     }
     if (grid==originalGrid) return;
     for (int i=savedAttributes;i<count;++i) appendTerrain(table,map.attributes.at(i));
+    if (embedded) {
+        const auto grids=mapSources.inlineGrids.value(map.terrain);
+        writeGrid(table,grids.contains(region)?region:QString(),grid,map.width);
+    } else edits.next[gridFile]=grid;
     if (table==originalTerrain) edits.next.remove(map.terrain);
     auto disk=currentMaps(region);
     disk.load(map.name);
@@ -669,6 +734,7 @@ void Project::saveBinaryTerrain()
             result.map.attributes.size()!=count) reject("Terrain verification failed: "+map.name);
     });
     mapSources.terrainRecords=disk.mapSources.terrainRecords;
+    mapSources.inlineGrids=disk.mapSources.inlineGrids;
     firstTrigger=disk.firstTrigger;
     eventSites=disk.eventSites;
     eventMaps=disk.eventMaps;
@@ -745,12 +811,18 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
         if (terrain!=disk.originalTerrain) reject("Terrain changed: "+layout.terrain);
         if (!disk.gridFile.isEmpty()) {
             if (fill>=disk.savedAttributes) appendTerrain(terrain,disk.map.attributes.at(fill));
-            for (const auto &path:disk.mapSources.terrainGrids.value(layout.terrain)) {
-                auto &grid=edits.edit(path);
-                if (grid.size()!=w*h) reject("Unexpected grid size: "+path);
+            auto expand=[&](const QByteArray &grid){
+                if (grid.size()!=w*h) reject("Unexpected grid size: "+layout.terrain);
                 QByteArray out(width*height,char(fill));
                 for (int row=0;row<h;++row) out.replace(row*width,w,grid.mid(row*w,w));
-                grid=out;
+                return out;
+            };
+            const auto embedded=disk.mapSources.inlineGrids.value(layout.terrain);
+            for (auto it=embedded.begin();it!=embedded.end();++it)
+                writeGrid(terrain,it.key(),expand(it.value()),width);
+            for (const auto &path:disk.mapSources.terrainGrids.value(layout.terrain)) {
+                auto &grid=edits.edit(path);
+                grid=expand(grid);
             }
         } else {
             if (fill>=disk.savedAttributes)

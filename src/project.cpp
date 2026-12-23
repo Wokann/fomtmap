@@ -155,7 +155,7 @@ QStringList Project::indexMaps()
     QSet<QString> terrainSymbols;
     QMultiHash<QString,QString> triggers;
     for (auto it=mapSources.terrainRecords.cbegin();it!=mapSources.terrainRecords.cend();++it) {
-        const auto attrs=it->value("attributes").toArray();
+        const auto attrs=MapSources::attributeRows(it.value());
         if (attrs.isEmpty() || attrs.size()>256) fail(it.key()+": invalid terrain table");
         for (const auto &value:attrs) {
             const auto attr=value.toObject();
@@ -572,15 +572,21 @@ void Project::readTerrain(const Definition &def)
     if (mapSources.terrainRecords.contains(map.terrain)) {
         const auto record=QJsonDocument::fromJson(originalTerrain).object();
         if (record!=mapSources.terrainRecords.value(map.terrain)) fail("Rescan changed terrain: "+map.terrain);
-        for (const auto &value:record.value("attributes").toArray()) {
+        for (const auto &value:MapSources::attributeRows(record)) {
             const auto attr=value.toObject();
             map.attributes.append(Terrain{attr.value("blocksMovement").toBool(),attr.value("water").toBool(),
                 attr.value("step").toString(),attr.value("interact").toString()});
         }
         savedAttributes=map.attributes.size();
-        const auto files=mapSources.terrainGrids.value(map.terrain);
-        gridFile=files.value(region,files.value(QString()));
-        originalGrid=read(resolve(root,gridFile));
+        if (mapSources.inlineGrids.contains(map.terrain)) {
+            const auto grids=mapSources.inlineGrids.value(map.terrain);
+            gridFile=map.terrain;
+            originalGrid=grids.value(region,grids.value(QString()));
+        } else {
+            const auto files=mapSources.terrainGrids.value(map.terrain);
+            gridFile=files.value(region,files.value(QString()));
+            originalGrid=read(resolve(root,gridFile));
+        }
         if (originalGrid.size()!=map.width*map.height) fail("Unexpected grid size: "+gridFile);
         for (unsigned char index:originalGrid) {
             if (index>=savedAttributes) fail("Invalid terrain index: "+gridFile);

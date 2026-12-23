@@ -69,6 +69,40 @@ static void exercise(const Project &game,const QString &base)
     Project p;
     p.open(root,"us");
     const auto names=p.names;
+    if (p.mapSources.inlineGrids.contains(p.mapSources.terrainPaths.value("farm"))) {
+        p.load("farm");
+        const auto file=p.map.terrain;
+        const auto original=read(file);
+        const auto rows=QJsonDocument::fromJson(original).object().value("attributes").toObject();
+        if (!rows.isEmpty()) {
+            check(rows.size()>10,"Expected a two-digit terrain index");
+            for (int i:{9,10}) {
+                const auto row=rows.value(QString::number(i)).toObject();
+                const auto &attr=p.map.attributes.at(i);
+                check(attr.step==row.value("step").toString() && attr.interact==row.value("interact").toString()
+                      && attr.blocked==row.value("blocksMovement").toBool(),"Numeric terrain indexing");
+            }
+            for (QByteArray bad:{"8","254","09","-1","256","a"}) {
+                auto content=original;
+                content.replace("\"9\":","\""+bad+"\":");
+                put(file,content);
+                bool rejected=false;
+                try { Project invalid; invalid.open(root,"us"); }
+                catch (const std::exception &e) {
+                    rejected=QByteArray(e.what()).contains(bad=="8"?"duplicate attribute ID":
+                        bad=="254"?"missing attribute ID":"invalid attribute ID");
+                }
+                check(rejected,QString("Accepted terrain key %1").arg(QString::fromLatin1(bad)));
+            }
+            put(file,original);
+            const auto first=p.map.grid.first();
+            p.map.grid[0]=first==9?10:9;
+            p.save(-1);
+            p.map.grid[0]=first;
+            p.save(-1);
+            check(read(file)==original,"Inline terrain formatting changed");
+        }
+    }
     QString bare;
     for (const auto &name:names) {
         p.load(name);

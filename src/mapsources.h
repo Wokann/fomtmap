@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QMap>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QSet>
 #include <QStringList>
 
@@ -29,6 +30,9 @@ struct MapSources {
     QHash<QString,QString> terrainPaths;
     QHash<QString,QJsonObject> terrainRecords;
     QHash<QString,QMap<QString,QString>> terrainGrids;
+    QHash<QString,QMap<QString,QByteArray>> inlineGrids;
+    static QJsonArray attributeRows(const QJsonObject &record);
+    static qsizetype attributeEnd(const QByteArray &data,const QString &file);
     QHash<QString, QString> terrainOwners;
     QStringList tags;
     QSet<QString> defines;

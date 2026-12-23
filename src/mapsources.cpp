@@ -261,14 +261,36 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         if (!relative.match(value.toString()).hasMatch()) fail(file+": invalid terrain path");
         const auto json="data/maps/"+value.toString();
         terrainPaths.insert(name,json);
-        if (terrainRecords.contains(json)) continue;
-        const auto record=QJsonDocument::fromJson(input(root,json)).object();
+        if (terrainRecords.contains(json) && !inlineGrids.contains(json)) continue;
+        const auto contents=input(root,json);
+        const auto record=QJsonDocument::fromJson(contents).object();
+        if (record.value("attributes").isObject()) attributeEnd(contents,json);
+        const int count=attributeRows(record).size();
+        if (count<1 || count>256) fail(json+": invalid attributes");
         for (QString field:{"gridSymbol","attributesSymbol"}) {
+            if (terrainRecords.contains(json)) break;
             const auto key=record.value(field).toString();
             if (key.isEmpty() || symbols.contains(key)) fail(json+": missing or duplicate symbol "+key);
             symbols.insert(key);
         }
-        auto addGrid=[&](QString code,QString filename) {
+        auto addGrid=[&](QString code,QJsonValue value) {
+            if (record.value("grid").isArray()) {
+                const auto rows=value.toArray();
+                if (rows.isEmpty() || rows.size()!=obj.value("height").toInt()) fail(json+": invalid height "+code);
+                QByteArray cells;
+                for (const auto &row:rows) {
+                    const auto entries=row.toArray();
+                    if (entries.isEmpty() || entries.size()!=obj.value("width").toInt()) fail(json+": invalid width "+code);
+                    for (const auto &cell:entries) {
+                        const int n=cell.toInt(-1);
+                        if (n<0 || n>=count || n>255) fail(json+": invalid terrain index "+code);
+                        cells.append(char(n));
+                    }
+                }
+                inlineGrids[json].insert(code,cells);
+                return;
+            }
+            const auto filename=value.toString();
             static const Regex binary(R"(^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.bin\z)");
             if (!binary.match(filename).hasMatch()) fail(json+": invalid grid "+filename);
             const auto grid=QFileInfo(json).path()+'/'+filename;
@@ -276,13 +298,13 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
             grids.insert(grid);
             terrainGrids[json].insert(code,grid);
         };
-        addGrid({},record.value("grid").toString());
+        addGrid({},record.value("grid"));
         const auto variants=record.value("regionalGrids");
         if (!variants.isUndefined() && !variants.isObject()) fail(json+": invalid regional grids");
         const auto entries=variants.toObject();
         for (auto it=entries.begin();it!=entries.end();++it) {
-            if (it.key().isEmpty()) fail(json+": invalid region");
-            addGrid(it.key(),it.value().toString());
+            if (!Regex("^[a-z][a-z0-9_-]*$").match(it.key()).hasMatch()) fail(json+": invalid region");
+            addGrid(it.key(),it.value());
         }
         terrainRecords.insert(json,record);
     }
@@ -321,6 +343,53 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         locationPaths.insert(map,file);
         locationBytes.insert(map,bytes);
     }
+}
+
+QJsonArray MapSources::attributeRows(const QJsonObject &record)
+{
+    const auto value=record.value("attributes");
+    if (value.isArray()) return value.toArray();
+    const auto obj=value.toObject();
+    QJsonArray rows;
+    for (int i=0;i<obj.size();++i) rows.append(obj.value(QString::number(i)));
+    return rows;
+}
+
+// QJsonObject collapses duplicate keys. Inspect the original member names
+// before accepting a numbered dictionary or inserting a new row.
+qsizetype MapSources::attributeEnd(const QByteArray &data,const QString &file)
+{
+    static const Regex header(R"re("attributes"\s*:\s*\{)re");
+    const auto text=QString::fromLatin1(data);
+    const auto start=header.match(text);
+    if (!start.hasMatch() || header.match(text,start.capturedEnd()).hasMatch())
+        fail(file+": ambiguous attributes");
+    QSet<int> keys;
+    int depth=1;
+    for (qsizetype pos=start.capturedEnd();pos<data.size();++pos) {
+        const auto c=data.at(pos);
+        if (c=='"') {
+            const auto begin=++pos;
+            while (pos<data.size() && data.at(pos)!='"') {
+                if (data.at(pos)=='\\') ++pos;
+                ++pos;
+            }
+            if (depth!=1) continue;
+            const auto token=data.mid(begin,pos-begin);
+            bool ok=false;
+            const auto id=token.toInt(&ok);
+            if (!ok || id<0 || id>255 || QByteArray::number(id)!=token)
+                fail(file+": invalid attribute ID "+QString::fromLatin1(token));
+            if (keys.contains(id)) fail(file+": duplicate attribute ID "+QString::number(id));
+            keys.insert(id);
+        } else if (c=='{' || c=='[') ++depth;
+        else if ((c=='}' || c==']') && --depth==0) {
+            for (int id=0;id<keys.size();++id)
+                if (!keys.contains(id)) fail(file+": missing attribute ID "+QString::number(id));
+            return pos;
+        }
+    }
+    fail(file+": unterminated attributes");
 }
 
 QStringList MapSources::fields(const QString &root,const QString &name) const
