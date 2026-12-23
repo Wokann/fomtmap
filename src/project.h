@@ -3,6 +3,8 @@
 
 #include <QHash>
 #include <QImage>
+#include <QMap>
+#include <QRect>
 #include <QStringList>
 #include <QVector>
 
@@ -33,6 +35,18 @@ public:
     QStringList names;
     MapSources mapSources;
     Layout map;
+    struct Door {
+        QString id, file;
+        QRect area;
+        int layer=0;
+        QByteArray original;
+        struct State {
+            QVector<quint16> tiles;
+            Terrain terrain;
+        } states[2];
+    };
+    QMap<QString,Door> doors;
+    void moveDoor(const QString &id,QPoint origin);
 
     void open(const QString &folder, const QString &region, const QString &localization = {});
     void load(const QString &name);
@@ -80,6 +94,7 @@ private:
     QHash<QString, QString> sources, texts;
     QHash<QString, int> lines;
     void indexScripts(const QStringList &terrainSymbols);
+    void indexDoors();
     QImage sheet;
     QVector<QRgb> colors[2];
     QByteArray originalLayers[3];

@@ -23,7 +23,7 @@ add_library(editor STATIC
     src/gamenames.cpp src/gamenames.h
     src/fieldtable.cpp src/fieldtable.h src/preferences.h
     src/project.cpp src/project.h src/scriptformat.h src/mapsources.cpp src/mapsources.h
-    src/scenes.cpp src/scenes.h
+    src/scenes.cpp src/scenes.h src/doors.cpp
     src/sourceedit.cpp src/sourceedit.h
     src/canvas.cpp src/canvas.h
     src/editor.cpp src/editor.h src/menus.cpp
@@ -61,7 +61,7 @@ install(TARGETS fomtmap BUNDLE DESTINATION . RUNTIME DESTINATION bin)
 include(CTest)
 if(BUILD_TESTING)
     find_package(${qt} REQUIRED COMPONENTS Test)
-    add_executable(project_test tests/project_test.cpp src/project.cpp src/scenes.cpp src/mapsources.cpp)
+    add_executable(project_test tests/project_test.cpp src/project.cpp src/scenes.cpp src/mapsources.cpp src/doors.cpp)
     target_include_directories(project_test PRIVATE src)
     target_link_libraries(project_test PRIVATE ${qt}::Core ${qt}::Gui)
     add_executable(editor_test tests/editor_test.cpp)

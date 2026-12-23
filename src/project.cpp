@@ -288,7 +288,34 @@ void Project::indexScripts(const QStringList &terrainSymbols)
         for (auto it=call.globalMatch(body);it.hasNext();) called.insert(it.next().captured(1));
     }
     scriptNames.sort();
-    for (const auto &symbol:scriptNames) add(symbol,firstTrigger.value(symbol));
+    indexDoors();
+    QSet<QString> overlayEvents;
+    for (const auto &door:doors)
+        for (const auto &state:door.states) overlayEvents.insert(state.terrain.interact);
+    for (const auto &path:mapSources.terrainIncludes) {
+        const auto name=path.section('/',2,2);
+        if (!names.contains(name) || path==definitions.value(name).layout.terrain) continue;
+        const auto body=mapSources.active(read(resolve(root,path)),path);
+        static const QRegularExpression event(R"(\bEventScript_\w+\b)");
+        for (auto it=event.globalMatch(body);it.hasNext();) {
+            const auto m=it.next();
+            if (!sources.contains(m.captured())) continue;
+            overlayEvents.insert(m.captured());
+            add(m.captured(),name);
+            eventSites[m.captured()]<<path+":"+QString::number(1+body.left(m.capturedStart()).count('\n'));
+        }
+    }
+    // An overlay's interaction belongs to its source layout. Keep ordinary
+    // transition scripts ordered by their existing destination references.
+    for (const auto &symbol:scriptNames) {
+        const auto trigger=firstTrigger.value(symbol);
+        if (!overlayEvents.contains(symbol) || trigger.isEmpty()) {
+            add(symbol,trigger);
+            continue;
+        }
+        eventMaps[symbol].removeAll(trigger);
+        eventMaps[symbol].prepend(trigger);
+    }
 
     // Native code also binds scripts to map patches, mine cells and fishing areas.
     const QDir src(root+"/src");

@@ -76,6 +76,48 @@ static void exercise(const Project &game,const QString &base)
     const auto event=p.newEvent("Sample",{});
     check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);
     check(!p.textPath(event).isEmpty(),event);
+    const QString folder="data/maps/farm/doors/";
+    check(QDir().mkpath(tmp.filePath(folder)),folder);
+    const auto doorFile=folder+"sample.json";
+    const QByteArray data=QByteArray(R"({
+        "layout":"MAP_DATA_FARM", "door":"DOOR_SAMPLE",
+        "originTiles":[1, 2], "sizeTiles":[2,1], "layer":1,
+        "closed":{"tilemap":"a.map","terrain":"blocked","interact":")")+event.toUtf8()+R"("},
+        "open":{"tilemap":"b.map","terrain":"clear"}, "extension":123
+    })";
+    put(doorFile,data);
+    put(folder+"a.map",QByteArray::fromHex("01100210"));
+    put(folder+"b.map",QByteArray::fromHex("03100410"));
+    p.open(root,"us");
+    p.load("farm");
+    const auto script=read(p.scriptPath(event).mid(root.size()+1));
+    check(p.eventMaps.value(event).value(0)=="farm" && p.eventSites.value(event).join("").contains(doorFile),event);
+    const auto scenes=Scenes::read(p);
+    check(scenes.patches.size()==2,"Door pair");
+    for (int i=0;i<2;++i) {
+        const auto view=scenes.compose(p.map,{i});
+        const auto at=view.width*2+1;
+        const auto attr=view.attributes.at(view.grid.at(at));
+        check(view.cells[1][at]==0x1001+i*2 && attr.blocked==!i &&
+              attr.interact==(i?QString():event),"Door preview");
+    }
+    p.moveDoor("DOOR_SAMPLE",{3,4});
+    check(read(doorFile)==QByteArray(data).replace("[1, 2]","[3, 4]") &&
+          read(p.scriptPath(event).mid(root.size()+1))==script,"Isolated door edit");
+    check(p.doors.value("DOOR_SAMPLE").area.topLeft()==QPoint(3,4),"Door readback");
+    put(doorFile,data);
+    bool stale=false;
+    try { p.moveDoor("DOOR_SAMPLE",{7,8}); } catch (const std::exception &) { stale=true; }
+    check(stale && read(doorFile)==data,"Stale door edit");
+    for (auto bad:{QByteArray(data).replace("a.map","../a.map"),QByteArray(data).replace("[1, 2]","[999, 1]")}) {
+        put(doorFile,bad);
+        bool rejected=false;
+        try { p.open(root,"us"); } catch (const std::exception &) { rejected=true; }
+        check(rejected,"Unsafe door accepted");
+    }
+    check(QFile::remove(tmp.filePath(doorFile)),doorFile);
+    p.open(root,"us");
+    p.load("farm");
     p.removeEvent(event);
 
     const auto layer=p.map.layers.first();

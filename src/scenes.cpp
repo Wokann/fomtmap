@@ -137,7 +137,24 @@ Scenes Scenes::read(const Project &base)
     const QString worldPath="src/world_saved_map.cc";
     const auto world=text(worldPath);
     const auto descriptors=text("src/field_render_rect_descriptors.cc");
-    if (descriptors.isEmpty() || world.isEmpty()) return result;
+    for (const auto &door:base.doors) {
+        if (door.file.section('/',2,2)!=base.map.name) continue;
+        for (int i=0;i<2;++i) {
+            const auto &state=door.states[i];
+            ScenePatch p;
+            p.door=door.id;
+            p.group=door.id.mid(5).replace('_',' ');
+            p.label=i?"Open":"Closed";
+            p.symbol=door.id+":"+p.label;
+            p.condition=door.id+" = "+QString::number(i);
+            p.source=p.declaration=door.file;
+            p.area=door.area;
+            p.layers[door.layer]=state.tiles;
+            p.dictionary.append(state.terrain);
+            p.grid.fill(0,state.tiles.size());
+            result.patches.append(p);
+        }
+    }
     const auto doorData=text("src/map_patch_flags.cc");
     const QString scope=base.map.name.toUpper();
     Resources resources;
@@ -210,7 +227,21 @@ Scenes Scenes::read(const Project &base)
         if (before!="case MAP_DATA_"+scope && before!="case MAP_"+scope) continue;
         add(token,state,worldPath,lineAt(world,m.capturedStart()),m.captured(3).toInt(),m.captured(4).toInt());
     }
-    if (scope=="CHURCH") {
+    // Legacy door records point to descriptors owned by each layout directory.
+    static const Regex pair(R"(/\*\s*(DOOR_\w+)\s*\*/\s*\{\s*&(g\w+)\s*,\s*&(g\w+)\s*,\s*(\w+)\s*,\s*(\w+))");
+    for (auto it=pair.globalMatch(doorData);it.hasNext();) {
+        const auto m=it.next();
+        const auto id=m.captured(1);
+        if (base.doors.contains(id) || declarations.value(m.captured(2)).section('/',2,2)!=base.map.name) continue;
+        for (int i=0;i<2;++i) {
+            const auto before=result.patches.size();
+            add(m.captured(2+i),{id.mid(5).replace('_',' '),i?"Open":"Closed",id+" = "+QString::number(i)},
+                "src/map_patch_flags.cc",lineAt(doorData,m.capturedStart()),m.captured(4).toInt(nullptr,0),
+                m.captured(5).toInt(nullptr,0));
+            if (result.patches.size()>before) result.patches.last().door=id;
+        }
+    }
+    if (scope=="CHURCH" && !pair.match(doorData).hasMatch()) {
         static const Regex namedDoor(R"(&(gChurch(Back|Confessional)DoorClosedPatch)\s*,\s*&(gChurch\2DoorOpenPatch)\s*,\s*(\w+),\s*(\w+))");
         static const Regex door(R"(FIELD_RENDER_PATCH_(CHURCH_(\w+)_DOOR_CLOSED)\],\s*&gFieldRenderRectDescriptors\[FIELD_RENDER_PATCH_(\w+_OPEN)\],\s*(\w+),\s*(\w+))");
         for (const auto *pattern:{&door,&namedDoor}) for (auto it=pattern->globalMatch(doorData);it.hasNext();) {

@@ -6,6 +6,7 @@
 struct ScenePatch
 {
     QString symbol, group, label, condition, source, declaration;
+    QString door;
     QRect area;
     QVector<quint16> layers[3];
     QVector<Terrain> dictionary;

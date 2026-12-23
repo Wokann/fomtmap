@@ -42,7 +42,7 @@ int main(int argc,char **argv)
         }
         check(unique.size()==272,"Base input count");
         const QHash<QString,int> expectedScenes{
-            {"farm",7},{"farm_winter",7},{"inn_2f",1},{"supermarket",5},{"church",4},
+            {"farm",7},{"farm_winter",7},{"inn_2f",5},{"supermarket",7},{"church",4},
             {"mineral_beach",3},{"mineral_beach_winter",1},{"south_side_town",1},{"south_side_town_winter",1}
         };
         int failures=0;
@@ -56,7 +56,7 @@ int main(int argc,char **argv)
                 const auto original=game.map;
                 const auto result=scenes.compose(original,{j});
                 check(original.grid==game.map.grid && original.cells[1]==game.map.cells[1],"Preview mutated base");
-                if (i.key()=="inn_2f") {
+                if (i.key()=="inn_2f" && scenes.patches.at(j).door.isEmpty()) {
                     const int at=29*result.width+40;
                     check(result.cells[0].at(at)==0x30d6 && result.cells[1].at(at)==0x90ef,"Counter tiles");
                     check(result.attributes[result.grid.at(at)].interact.startsWith("EventScript_0465"),"Counter script");

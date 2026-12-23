@@ -119,7 +119,7 @@ QStringList references(const QString &root,const QRegularExpression &pattern,con
 {
     QStringList result;
     for (QString dir:{"src","include","data","text"}) {
-        QDirIterator files(root+'/'+dir,{"*.c","*.cc","*.h","*.hh","*.inc","*.cpp","*.s"},QDir::Files,QDirIterator::Subdirectories);
+        QDirIterator files(root+'/'+dir,{"*.c","*.cc","*.h","*.hh","*.inc","*.cpp","*.s","*.json"},QDir::Files,QDirIterator::Subdirectories);
         while (files.hasNext()) {
             const auto file=files.next();
             if (skip.contains(file.mid(root.size()+1)) || QFileInfo(file).isSymLink()) continue;
@@ -132,6 +132,28 @@ QStringList references(const QString &root,const QRegularExpression &pattern,con
 }
 
 const QStringList regions={"jp","us","eu","de"};
+}
+
+void Project::moveDoor(const QString &id,QPoint origin)
+{
+    const auto d=doors.value(id);
+    if (d.file.isEmpty() || d.file.section('/',2,2)!=map.name ||
+        !QRect(0,0,map.width,map.height).contains(QRect(origin,d.area.size())))
+        reject("Invalid door placement: "+id);
+    Changes changes(root);
+    auto &raw=changes.edit(d.file);
+    if (raw!=d.original) reject("Door changed. Rescan before saving: "+d.file);
+    // Preserve formatting, extension fields and the independently authored return script.
+    static const QRegularExpression coords(R"("originTiles"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\])");
+    const auto body=QString::fromLatin1(raw);
+    const auto m=coords.match(body);
+    if (!m.hasMatch() || coords.match(body,m.capturedEnd()).hasMatch()) reject(d.file);
+    raw.replace(m.capturedStart(2),m.capturedLength(2),QByteArray::number(origin.y()));
+    raw.replace(m.capturedStart(1),m.capturedLength(1),QByteArray::number(origin.x()));
+    const auto target=map.name;
+    changes.apply(*this,target,[&](const Project &result){
+        if (!result.doors.contains(d.id) || result.doors.value(d.id).area.topLeft()!=origin) reject(d.file);
+    });
 }
 
 QString Project::eventBody(const Warp &warp) const
