@@ -210,8 +210,14 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
             }
             graphics.insert(key,{file,m.captured(2),unit,line});
         }
-        for (auto it=tile.globalMatch(text);it.hasNext();)
-            sceneTiles+=it.next().captured()+'\n';
+        static const Regex palette(R"re(\b(\w+)\s*\[\]\s*(?:ALIGN\(4\)\s*)?=\s*INCBIN_U16\(\s*"([^"]+)\.gbapal"\s*\))re");
+        for (auto it=tile.globalMatch(text);it.hasNext();) {
+            const auto declaration=it.next().captured();
+            sceneTiles+=declaration+'\n';
+            if (!declaration.contains(".gbapal")) continue;
+            const auto m=palette.match(declaration);
+            if (m.hasMatch()) paletteSources.insert(m.captured(1),m.captured(2)+".pal");
+        }
     }
     terrainIncludes.removeDuplicates();
     const QString path="data/maps/registry.json";

@@ -13,6 +13,7 @@ struct MapSources {
         int line;
     };
     QHash<QString, Resource> graphics;
+    QHash<QString,QString> paletteSources;
     QString layoutFile, layouts, sceneTiles;
     QString registry;
     QStringList locations;

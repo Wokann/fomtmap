@@ -179,9 +179,9 @@ static void visual(const Project &p,ScenePatch &patch,const QJsonObject &obj)
     for (int i=0;i<2;++i) {
         if (i && palettes.at(i).isNull()) continue;
         const auto symbol=sceneSymbol(palettes.at(i),site);
-        const auto m=Regex("\\b"+symbol+R"re(\s*\[\]\s*(?:ALIGN\(4\)\s*)?=\s*INCBIN_U16\("([^"]+)\.gbapal"\))re").match(p.mapSources.sceneTiles);
-        sceneCheck(m.hasMatch(),site+": "+symbol);
-        const auto data=contents(p.root,p.mapSources.authored(p.root,m.captured(1)+".pal")).simplified().split(' ');
+        const auto palette=p.mapSources.paletteSources.value(symbol);
+        sceneCheck(!palette.isEmpty(),site+": "+symbol);
+        const auto data=contents(p.root,p.mapSources.authored(p.root,palette)).simplified().split(' ');
         sceneCheck(data.size()>=3+48*count && data[0]=="JASC-PAL" && data[2].toInt()*3==data.size()-3,site+": "+symbol);
         for (int n=3;n<3+48*count;n+=3) {
             int rgb[3];
