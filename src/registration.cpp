@@ -163,6 +163,75 @@ QStringList references(const QString &root,const QRegularExpression &pattern,con
 
 }
 
+void Project::flipSceneCell(QString placement,QString symbol,int z,QPoint cell,bool horizontal,bool vertical)
+{
+    if (placement.isEmpty() || z<0 || z>2) reject("Invalid scene layer");
+    for (const auto &patch:fixedScenes.value(map.name)) {
+        if (patch.placement!=placement || patch.symbol!=symbol) continue;
+        const auto path=patch.layerFiles[z];
+        if (path.isEmpty() || !QRect(QPoint(),patch.area.size()).contains(cell)) reject("Invalid scene cell");
+        const int index=cell.y()*patch.area.width()+cell.x();
+        const quint16 mask=(horizontal?0x400:0)|(vertical?0x800:0);
+        if (!mask) return;
+        const quint16 expected=patch.layers[z].at(index)^mask;
+        Changes edits(root);
+        auto &raw=edits.edit(path);
+        if (raw.size()!=patch.layers[z].size()*2) reject(path);
+        for (int i=0;i<patch.layers[z].size();++i)
+            if ((uchar(raw.at(i*2))|(uchar(raw.at(i*2+1))<<8))!=patch.layers[z].at(i)) reject("Changed on disk: "+path);
+        raw[index*2+1]=char(expected>>8);
+        const auto name=map.name;
+        edits.apply(*this,name,[&](const Project &updated){
+            for (const auto &p:updated.fixedScenes.value(name))
+                if (p.placement==placement && p.symbol==symbol && p.area==patch.area &&
+                    p.layerFiles[z]==path && p.layers[z].value(index)==expected) return;
+            reject("Scene changed: "+placement);
+        });
+        return;
+    }
+    reject("Unknown scene: "+placement);
+}
+
+void Project::moveScene(const QString &id,QPoint origin)
+{
+    const auto file=placementFiles.value(id);
+    if (file.isEmpty() || origin.x()>255 || origin.y()>255) reject("Invalid scene: "+id);
+    bool found=false;
+    for (const auto &p:fixedScenes.value(map.name)) {
+        if (p.placement!=id) continue;
+        if (!QRect(0,0,map.width,map.height).contains(QRect(origin,p.area.size()))) reject("Outside layout: "+id);
+        found=true;
+    }
+    if (!found) reject("Different layout: "+id);
+    Changes edits(root);
+    auto &raw=edits.edit(file);
+    if (raw!=sceneBytes.value(file)) reject("Scene changed. Rescan: "+file);
+    auto doc=QJsonDocument::fromJson(raw).object();
+    auto rows=doc.value("placements").toArray();
+    static const QRegularExpression pair(R"("originTiles"\s*:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\])");
+    const auto text=QString::fromLatin1(raw);
+    auto matches=pair.globalMatch(text);
+    for (int i=0;i<rows.size();++i) {
+        if (!matches.hasNext()) reject(file);
+        auto m=matches.next();
+        auto row=rows.at(i).toObject();
+        if (row.value("id").toString()!=id) continue;
+        row.insert("originTiles",QJsonArray{origin.x(),origin.y()});
+        rows.replace(i,row);
+        raw.replace(m.capturedStart(2),m.capturedLength(2),QByteArray::number(origin.y()));
+        raw.replace(m.capturedStart(1),m.capturedLength(1),QByteArray::number(origin.x()));
+        break;
+    }
+    doc.insert("placements",rows);
+    if (QJsonDocument::fromJson(raw).object()!=doc) reject("Ambiguous placement: "+file);
+    const auto name=map.name;
+    edits.apply(*this,name,[&](const Project &updated){
+        for (const auto &p:updated.fixedScenes.value(name))
+            if (p.placement==id && p.area.topLeft()==origin) return;
+        reject(file);
+    });
+}
+
 void Project::moveDoor(const QString &id,QPoint origin)
 {
     const auto d=doors.value(id);

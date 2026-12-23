@@ -27,6 +27,20 @@ struct Layout {
     bool outdoor=false;
 };
 
+struct ScenePatch {
+    QString symbol, group, label, condition, source, declaration;
+    QString door,placement;
+    QString layerFiles[3];
+    QRect area;
+    QVector<quint16> layers[3];
+    QVector<Terrain> dictionary;
+    QVector<int> grid;
+    QImage tiles;
+    QVector<QRgb> palettes[2];
+    int destination=0,firstColor=0,order=0;
+    QString key() const { return placement.isEmpty()?symbol:placement+":"+symbol; }
+};
+
 class Project {
 public:
     QString root, region, localization;
@@ -49,6 +63,11 @@ public:
     };
     QMap<QString,Door> doors;
     void moveDoor(const QString &id,QPoint origin);
+    void moveScene(const QString &id,QPoint origin);
+    void flipSceneCell(QString placement,QString symbol,int z,QPoint cell,bool horizontal,bool vertical);
+    QHash<QString,QList<ScenePatch>> fixedScenes;
+    QHash<QString,QString> placementFiles;
+    QHash<QString,QByteArray> sceneBytes;
 
     void open(const QString &folder, const QString &region, const QString &localization = {});
     void load(const QString &name);
@@ -100,6 +119,8 @@ private:
     QHash<QString, int> lines;
     void indexScripts(const QStringList &terrainSymbols);
     void indexDoors();
+    void indexScenes();
+    friend struct Scenes;
     QImage sheet;
     QVector<QRgb> colors[2];
     QByteArray originalLayers[3];

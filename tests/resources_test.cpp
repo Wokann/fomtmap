@@ -331,6 +331,55 @@ static void exercise(const Project &game,const QString &base)
     p.map.cells[0][0]^=1024;
     p.save(0);
     check(read(layer)==before && read(packs?localized:tag)!=before,"Localized write");
+    // Reuse one attribute in many cells, then edit only the selected one.
+    if (!p.mapSources.inlineGrids.isEmpty()) {
+        p.open(root,"jp");
+        p.load("farm");
+        const auto base=p.map.grid;
+        const auto entry=p.map.attributes.at(base.at(0));
+        for (int mode=0;mode<4;++mode) {
+            auto changed=entry;
+            if (mode==0) changed.blocked=!entry.blocked;
+            if (mode==1) changed.water=!entry.water;
+            if (mode==2) changed.step=entry.step.isEmpty()?"EventScript_TestStep":"";
+            if (mode==3) changed.interact=entry.interact.isEmpty()?"EventScript_TestInteract":"";
+            const auto id=p.eventIndex(changed);
+            check(id>=0 && id==p.eventIndex(changed),"Terrain dictionary reuse");
+            p.map.grid[0]=id;
+            p.save(-1);
+            p.load("farm");
+            const auto attr=p.map.attributes.at(p.map.grid[0]);
+            check(p.map.grid.mid(1)==base.mid(1) && attr.blocked==changed.blocked && attr.water==changed.water &&
+                  attr.step==changed.step && attr.interact==changed.interact,"Independent terrain fields");
+            const auto original=p.map.attributes.at(base.at(0));
+            check(original.blocked==entry.blocked && original.water==entry.water &&
+                  original.step==entry.step && original.interact==entry.interact,"Shared dictionary changed");
+        }
+    }
+    const QString fileName="data/maps/farm/scenes/trial.json";
+    check(QDir().mkpath(tmp.filePath("data/maps/farm/scenes")),fileName);
+    const QByteArray scene=R"({"patches":[{"symbol":"gTestPatch","sizeTiles":[1,1],"layers":[null,"gTestLayer",null],"terrainAttributes":null,"terrainGrid":null}],"placements":[{"id":"TEST","layout":"MAP_DATA_FARM","originTiles":[1,2],"patches":["gTestPatch"]}]})";
+    put("src/test_layer.c",R"(const u16 gTestLayer[] = INCBIN_U16("data/maps/farm/scenes/trial.map");)");
+    put("data/maps/farm/scenes/trial.map",QByteArray::fromHex("0120"));
+    put(fileName,scene);
+    p.open(root,"us");
+    p.load("farm");
+    p.moveScene("TEST",{4,5});
+    check(read(fileName)==QByteArray(scene).replace("[1,2]","[4,5]"),"Unrelated scene edits");
+    p.flipSceneCell("TEST","gTestPatch",1,{0,0},true,false);
+    check(read("data/maps/farm/scenes/trial.map")==QByteArray::fromHex("0124"),"Scene flip");
+    for (auto bad:{QByteArray(scene).replace("gTestLayer","gMissingLayer"),
+                   QByteArray(scene).replace("[\"gTestPatch\"]","[\"gMissingPatch\"]"),
+                   QByteArray(scene).replace("MAP_DATA_FARM","MAP_DATA_BAD"),
+                   QByteArray(scene).replace("[1,2]","[255,255]")}) {
+        put(fileName,bad);
+        bool rejected=false;
+        try { Project invalid; invalid.open(root,"us"); }
+        catch (const std::exception &e) { rejected=QByteArray(e.what()).contains("trial.json"); }
+        check(rejected,"Invalid scene accepted");
+    }
+    put(fileName,scene);
+
     std::cout<<"Registration, event, split sources and regional edits OK"<<std::endl;
     put("src/conflict.c",line);
     try { p.open(root,"us"); }

@@ -43,7 +43,7 @@ int main(int argc,char **argv)
         }
         check(unique.size()==272,"Base input count");
         const QHash<QString,int> expectedScenes{
-            {"farm",7},{"farm_winter",7},{"inn_2f",5},{"supermarket",7},{"church",4},
+            {"farm",7},{"farm_winter",7},{"inn_2f",5},{"supermarket",game.fixedScenes.contains("supermarket")?9:7},{"church",4},
             {"mineral_beach",3},{"mineral_beach_winter",1},{"south_side_town",1},{"south_side_town_winter",1}
         };
         int failures=0;

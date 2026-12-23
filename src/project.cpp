@@ -348,6 +348,16 @@ void Project::indexScripts(const QStringList &terrainSymbols)
     }
     scriptNames.sort();
     indexDoors();
+    indexScenes();
+    for (const auto &name:names) {
+        for (const auto &patch:fixedScenes.value(name)) {
+            for (const auto &attr:patch.dictionary) for (const auto &symbol:{attr.step,attr.interact}) {
+                if (symbol.isEmpty() || !sources.contains(symbol)) continue;
+                add(symbol,name);
+                if (!eventSites[symbol].contains(patch.source)) eventSites[symbol]<<patch.source;
+            }
+        }
+    }
     QSet<QString> overlayEvents;
     for (const auto &name:names) {
         const auto path=mapSources.terrainPaths.value(name);

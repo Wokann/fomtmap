@@ -1,6 +1,9 @@
 #include "scenes.h"
 
 #include <QFile>
+#include <QDir>
+#include <QJsonDocument>
+#include <algorithm>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QtEndian>
@@ -97,7 +100,11 @@ struct Resources
         require(m.hasMatch());
         auto &out=patch.layers[z];
         if (!m.captured(1).isEmpty()) {
-            auto raw=contents(root,sources->authored(root,m.captured(1)));
+            const auto file=sources->authored(root,m.captured(1));
+            require((file.startsWith("data/maps/") || file.startsWith("graphics/")) && file.endsWith(".map") &&
+                    QFileInfo(root+'/'+file).canonicalFilePath()==root+'/'+file);
+            patch.layerFiles[z]=file;
+            auto raw=contents(root,file);
             require(raw.size()==count*2);
             out.resize(count);
             qFromLittleEndian<quint16>(raw.constData(),count,out.data());
@@ -128,6 +135,159 @@ struct Resources
         patch.grid.resize(count);
     }
 };
+}
+
+static void sceneCheck(bool ok,const QString &site)
+{
+    if (!ok) throw std::runtime_error(("Invalid scene: "+site).toStdString());
+}
+
+static QString sceneSymbol(QJsonValue value,QString file,bool nullable=false)
+{
+    if (nullable && value.isNull()) return "nullptr";
+    static const Regex valid(R"(^[A-Za-z_]\w*\z)");
+    auto name=value.toString();
+    sceneCheck(valid.match(name).hasMatch() && name!="nullptr",file+": "+name);
+    return name;
+}
+
+static QPoint coordinates(QJsonValue value,QString site,int min)
+{
+    auto a=value.toArray();
+    int x=a.at(0).toInt(-1),y=a.at(1).toInt(-1);
+    sceneCheck(a.size()==2 && x>=min && y>=min && x<=255 && y<=255,site);
+    return {x,y};
+}
+
+static void visual(const Project &p,ScenePatch &patch,const QJsonObject &obj)
+{
+    if (!obj.contains("tiles")) return;
+    const auto site=patch.declaration+" "+patch.symbol;
+    auto tile=sceneSymbol(obj.value("tiles"),site);
+    const auto payload=p.mapSources.graphics.value(tile).payload;
+    sceneCheck(payload.startsWith("graphics/") && payload.endsWith(".4bpp.lz"),site+": "+tile);
+    const auto path=p.mapSources.authored(p.root,payload.chopped(8)+".bmp");
+    patch.tiles=QImage::fromData(contents(p.root,path),"BMP");
+    patch.destination=obj.value("destinationTile").toInt(-1);
+    sceneCheck(patch.tiles.format()==QImage::Format_Indexed8 && patch.tiles.width()%8==0 && patch.tiles.height()%8==0 &&
+               patch.destination>=0 && patch.destination<=1023 &&
+               patch.tiles.width()/8*(patch.tiles.height()/8)<=1024-patch.destination,site+": "+path);
+    const auto palettes=obj.value("palettes").toArray();
+    const int first=obj.value("firstPaletteBank").toInt(),count=obj.value("paletteBankCount").toInt();
+    sceneCheck(palettes.size()==2 && first>=1 && first<=15 && count>0 && count<=16-first,site+": palette range");
+    patch.firstColor=(first-1)*16;
+    for (int i=0;i<2;++i) {
+        if (i && palettes.at(i).isNull()) continue;
+        const auto symbol=sceneSymbol(palettes.at(i),site);
+        const auto m=Regex("\\b"+symbol+R"re(\s*\[\]\s*(?:ALIGN\(4\)\s*)?=\s*INCBIN_U16\("([^"]+)\.gbapal"\))re").match(p.mapSources.sceneTiles);
+        sceneCheck(m.hasMatch(),site+": "+symbol);
+        const auto data=contents(p.root,p.mapSources.authored(p.root,m.captured(1)+".pal")).simplified().split(' ');
+        sceneCheck(data.size()>=3+48*count && data[0]=="JASC-PAL" && data[2].toInt()*3==data.size()-3,site+": "+symbol);
+        for (int n=3;n<3+48*count;n+=3) {
+            int rgb[3];
+            for (int c=0;c<3;++c) {
+                bool ok=false;
+                rgb[c]=data[n+c].toInt(&ok);
+                sceneCheck(ok && rgb[c]>=0 && rgb[c]<=255,site+": "+symbol);
+            }
+            patch.palettes[i]<<qRgb(rgb[0],rgb[1],rgb[2]);
+        }
+    }
+}
+
+void Project::indexScenes()
+{
+    QDir maps(root+"/data/maps");
+    for (const auto &owner:maps.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
+        const QString rel="data/maps/"+owner+"/scenes/";
+        const QDir dir(root+'/'+rel);
+        if (!dir.exists()) continue;
+        sceneCheck(dir.canonicalPath()==dir.absolutePath(),rel);
+        for (const auto &file:dir.entryList({"*.json"},QDir::Files)) {
+            const auto path=rel+file;
+            sceneCheck(QFileInfo(root+'/'+path).canonicalFilePath()==root+'/'+path,path);
+            sceneBytes.insert(path,contents(root,path));
+        }
+    }
+    if (sceneBytes.isEmpty()) return;
+    Resources resources;
+    resources.root=root;
+    resources.sources=&mapSources;
+    resources.graphics=mapSources.sceneTiles;
+    resources.terrain=QString::fromUtf8(contents(root,"src/field_render_resource_data.cc"));
+    for (const auto &path:mapSources.terrainIncludes)
+        if (!path.endsWith("/terrain.inc")) resources.terrain+='\n'+mapSources.active(contents(root,path),path);
+    const auto world=QString::fromUtf8(contents(root,"src/world_saved_map.cc"));
+    QHash<QString,ScenePatch> symbols;
+    auto files=sceneBytes.keys();
+    files.sort();
+    for (const auto &file:files) {
+        const auto data=sceneBytes.value(file);
+        const auto doc=QJsonDocument::fromJson(data).object();
+        sceneCheck(doc.value("patches").isArray() && doc.value("placements").isArray(),file);
+        for (const auto &entry:doc.value("patches").toArray()) {
+            auto obj=entry.toObject();
+            ScenePatch p;
+            p.symbol=sceneSymbol(obj.value("symbol"),file);
+            const auto site=file+": "+p.symbol;
+            sceneCheck(!symbols.contains(p.symbol),site+" duplicate");
+            p.declaration=file+":"+QString::number(1+data.left(data.indexOf('"'+p.symbol.toUtf8()+'"')).count('\n'));
+            const auto size=coordinates(obj.value("sizeTiles"),site,1);
+            p.area=QRect(0,0,size.x(),size.y());
+            const auto layers=obj.value("layers").toArray();
+            sceneCheck(layers.size()==3,site);
+            for (int i=0;i<3;++i) {
+                const auto layer=sceneSymbol(layers.at(i),site,true);
+                try { resources.tiles(p,i,layer); }
+                catch (const std::runtime_error &) { sceneCheck(false,site+": "+layer); }
+            }
+            auto dict=sceneSymbol(obj.value("terrainAttributes"),site,true);
+            auto grid=sceneSymbol(obj.value("terrainGrid"),site,true);
+            try { resources.attributes(p,dict,grid); }
+            catch (const std::runtime_error &) { sceneCheck(false,site+": "+dict+" / "+grid); }
+            visual(*this,p,obj);
+            symbols.insert(p.symbol,p);
+        }
+    }
+    for (const auto &file:files) {
+        const auto data=sceneBytes.value(file);
+        for (const auto &entry:QJsonDocument::fromJson(data).object().value("placements").toArray()) {
+            const auto row=entry.toObject();
+            const auto id=sceneSymbol(row.value("id"),file);
+            const auto site=file+": "+id;
+            const auto name=sceneSymbol(row.value("layout"),site);
+            const auto layout=name.mid(9).toLower();
+            const auto items=row.value("patches").toArray();
+            sceneCheck(!items.isEmpty() && !placementFiles.contains(id) && name=="MAP_DATA_"+layout.toUpper() &&
+                       definitions.contains(layout),site+": "+name);
+            placementFiles.insert(id,file);
+            const auto pos=coordinates(row.value("originTiles"),site,0);
+            const auto &base=definitions.constFind(layout)->layout;
+            const auto line=world.indexOf(Regex("\\bPLACEMENT_"+id+"\\b"));
+            QSet<QString> seen;
+            for (const auto &value:items) {
+                const auto token=sceneSymbol(value,site);
+                sceneCheck(symbols.contains(token) && !seen.contains(token),site+": "+token);
+                seen.insert(token);
+                auto patch=symbols.value(token);
+                patch.area.moveTopLeft(pos);
+                sceneCheck(QRect(0,0,base.width,base.height).contains(patch.area),site+": bounds");
+                for (int i=0;i<3;++i)
+                    sceneCheck(patch.layers[i].isEmpty() || !base.layers[i].isEmpty(),site+": layer "+QString::number(i));
+                patch.placement=id;
+                patch.order=line<0?world.size():line;
+                patch.source=file+":"+QString::number(1+data.left(data.indexOf('"'+id.toUtf8()+'"')).count('\n'));
+                const auto known=rule(token);
+                patch.group=known.group.isEmpty()?id:known.group;
+                patch.label=known.label.isEmpty()?token:known.label;
+                patch.condition=known.condition.isEmpty()?id:known.condition;
+                if (line>=0) patch.condition+="\nsrc/world_saved_map.cc:"+QString::number(lineAt(world,line));
+                fixedScenes[layout]<<patch;
+            }
+        }
+    }
+    for (auto &list:fixedScenes)
+        std::stable_sort(list.begin(),list.end(),[](const ScenePatch &a,const ScenePatch &b){return a.order<b.order;});
 }
 
 Scenes Scenes::read(const Project &base)
@@ -184,6 +344,7 @@ Scenes Scenes::read(const Project &base)
         }
     }
     const auto doorData=text("src/map_patch_flags.cc");
+    result.patches.append(base.fixedScenes.value(base.map.name));
     const QString scope=base.map.name.toUpper();
     Resources resources;
     QHash<QString,QString> declarations;
@@ -291,6 +452,51 @@ Scenes Scenes::read(const Project &base)
         }
     }
     return result;
+}
+
+void Scenes::apply(Project &preview,const QList<int> &selection) const
+{
+    bool rice=false;
+    for (int i:selection) if (patches.at(i).symbol=="gRoseSquareRiceCakeFestivalVisual") rice=true;
+    auto ordered=*this;
+    auto active=selection;
+    if (rice) {
+        for (int i=0;i<patches.size();++i) {
+            if (patches.at(i).symbol!="gRoseSquareCookingFestivalVisual") continue;
+            ordered.patches.append(patches.at(i));
+            active.removeAll(i);
+            active.append(ordered.patches.size()-1);
+            break;
+        }
+    }
+    preview.map=ordered.compose(preview.map,active);
+    for (int i=0;i<ordered.patches.size();++i) {
+        const auto &patch=ordered.patches.at(i);
+        if (!active.contains(i) || patch.tiles.isNull()) continue;
+        const int columns=preview.sheet.width()/8;
+        const int sourceColumns=patch.tiles.width()/8;
+        const int count=sourceColumns*(patch.tiles.height()/8);
+        const int needed=patch.destination+count;
+        if (needed>preview.map.tileCount) {
+            QImage expanded(preview.sheet.width(),8*((needed+columns-1)/columns),QImage::Format_Indexed8);
+            expanded.fill(0);
+            for (int y=0;y<preview.sheet.height();++y)
+                memcpy(expanded.scanLine(y),preview.sheet.constScanLine(y),preview.sheet.width());
+            preview.sheet=expanded;
+            preview.map.tileCount=needed;
+        }
+        for (int t=0;t<count;++t) {
+            const int dst=patch.destination+t;
+            for (int y=0;y<8;++y)
+                memcpy(preview.sheet.scanLine(dst/columns*8+y)+dst%columns*8,
+                       patch.tiles.constScanLine(t/sourceColumns*8+y)+t%sourceColumns*8,8);
+        }
+        const bool timed=patch.symbol!="gRoseSquareCookingFestivalVisual" || rice;
+        for (int bank=0;bank<2;++bank) {
+            const auto &palette=patch.palettes[bank && timed && !patch.palettes[1].isEmpty()?1:0];
+            for (int k=0;k<palette.size();++k) preview.colors[bank][patch.firstColor+k]=palette[k];
+        }
+    }
 }
 
 Layout Scenes::compose(const Layout &base,const QList<int> &selection) const

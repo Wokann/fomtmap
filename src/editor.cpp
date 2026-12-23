@@ -1042,23 +1042,69 @@ QWidget *Editor::inspector()
     connect(sceneList,&QTreeWidget::currentItemChanged,this,&Editor::describeScene);
     connect(sceneList,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){
         const auto patch=scenes.patches.value(sceneList->indexOfTopLevelItem(item));
-        if (patch.door.isEmpty()) return;
+        if (patch.door.isEmpty() && patch.placement.isEmpty()) return;
         for (const auto &attr:patch.dictionary)
             if (!attr.interact.isEmpty()) { displayScript(attr.interact); return; }
+        for (const auto &attr:patch.dictionary)
+            if (!attr.step.isEmpty()) { displayScript(attr.step); return; }
     });
     sceneList->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(sceneList,&QTreeWidget::customContextMenuRequested,this,[this](QPoint point){
         const auto patch=scenes.patches.value(sceneList->indexOfTopLevelItem(sceneList->itemAt(point)));
-        if (patch.door.isEmpty()) return;
+        if (patch.door.isEmpty() && patch.placement.isEmpty()) return;
         QMenu menu(this);
-        for (const auto &attr:patch.dictionary)
-            if (!attr.interact.isEmpty())
-                menu.addAction(t("Script"),this,[this,s=attr.interact]{displayScript(s);});
-        auto move=menu.addAction(t("Move door overlay"));
-        move->setEnabled(project.doors.contains(patch.door) && !saveButton->isEnabled() && !painting);
-        if (menu.exec(sceneList->viewport()->mapToGlobal(point))!=move) return;
+        QSet<QString> listed;
+        for (const auto &attr:patch.dictionary) for (const auto &s:{attr.interact,attr.step}) {
+            if (s.isEmpty() || listed.contains(s)) continue;
+            listed.insert(s);
+            menu.addAction(t("Script")+" · "+s,this,[this,s]{displayScript(s);});
+        }
+        const auto title=patch.placement.isEmpty()?t("Move door overlay"):t("Move scene");
+        auto move=menu.addAction(title);
+        move->setEnabled((project.doors.contains(patch.door) || !patch.placement.isEmpty()) && !saveButton->isEnabled() && !painting);
+        QAction *flip=nullptr;
+        for (const auto &file:patch.layerFiles) {
+            if (file.isEmpty() || patch.placement.isEmpty()) continue;
+            flip=menu.addAction(t("Flip scene tile"));
+            flip->setEnabled(move->isEnabled());
+            break;
+        }
+        auto chosen=menu.exec(sceneList->viewport()->mapToGlobal(point));
+        if (chosen && chosen==flip) {
+            QDialog dialog(this);
+            dialog.setWindowTitle(t("Flip scene tile"));
+            QFormLayout form(&dialog);
+            QComboBox layer;
+            for (int z=0;z<3;++z)
+                if (!patch.layerFiles[z].isEmpty()) layer.addItem(QString::number(z)+" · "+patch.layerFiles[z],z);
+            form.addRow(&layer);
+            QSpinBox x,y;
+            x.setRange(0,patch.area.width()-1);
+            y.setRange(0,patch.area.height()-1);
+            if (patch.area.contains(canvas->selected())) {
+                x.setValue(canvas->selected().x()-patch.area.x());
+                y.setValue(canvas->selected().y()-patch.area.y());
+            }
+            form.addRow("X",&x);
+            form.addRow("Y",&y);
+            QCheckBox h(t("Flip H")),v(t("Flip V"));
+            h.setChecked(true);
+            form.addRow(&h,&v);
+            form.addRow(new QLabel(t("Coordinates start at the scene origin. All uses of this file will change.")));
+            QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+            form.addRow(&buttons);
+            connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+            connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+            if (dialog.exec() && (h.isChecked() || v.isChecked())) try {
+                project.flipSceneCell(patch.placement,patch.symbol,layer.currentData().toInt(),
+                                      {x.value(),y.value()},h.isChecked(),v.isChecked());
+                rescan();
+            } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+            return;
+        }
+        if (chosen!=move) return;
         QDialog dialog(this);
-        dialog.setWindowTitle(t("Move door overlay"));
+        dialog.setWindowTitle(title);
         QFormLayout form(&dialog);
         QSpinBox x,y;
         x.setRange(0,qMin(255,project.map.width-patch.area.width()));
@@ -1076,7 +1122,8 @@ QWidget *Editor::inspector()
         const QPoint origin(x.value(),y.value());
         if (origin==patch.area.topLeft()) return;
         try {
-            project.moveDoor(patch.door,origin);
+            if (!patch.placement.isEmpty()) project.moveScene(patch.placement,origin);
+            else project.moveDoor(patch.door,origin);
             rescan();
             centerAt(origin);
         } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
@@ -1088,7 +1135,8 @@ QWidget *Editor::inspector()
         const auto &patch=scenes.patches.at(i);
         if (item->checkState(0)==Qt::Checked) {
             for (int j=0;j<scenes.patches.size();++j)
-                if (i!=j && scenes.patches[j].group==patch.group)
+                if (i!=j && (scenes.patches[j].group==patch.group ||
+                    (!patch.placement.isEmpty() && patch.placement==scenes.patches[j].placement)))
                     sceneList->topLevelItem(j)->setCheckState(0,Qt::Unchecked);
         }
         sceneList->setCurrentItem(item);
@@ -1266,7 +1314,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
     auto links=findChild<QComboBox*>("eventLinks");
     const auto linkTarget=links->currentData();
     const int sceneIndex=sceneList->indexOfTopLevelItem(sceneList->currentItem());
-    const auto focusedScene=sceneIndex>=0?scenes.patches[sceneIndex].symbol:QString();
+    const auto focusedScene=sceneIndex>=0?scenes.patches[sceneIndex].key():QString();
     const auto prior=history;
     Project next;
     try {
@@ -1309,7 +1357,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
         allEvents->verticalScrollBar()->setValue(eventOffset);
         QStringList unmatched=choicesByMap.value(name);
         for (int i=0;i<scenes.patches.size();++i) {
-            const auto &symbol=scenes.patches[i].symbol;
+            const auto symbol=scenes.patches[i].key();
             unmatched.removeAll(symbol);
             if (symbol==focusedScene) sceneList->setCurrentItem(sceneList->topLevelItem(i));
         }
@@ -1468,7 +1516,7 @@ void Editor::refresh(bool newProject,bool keepScript)
         for (int i=0;i<scenes.patches.size();++i) {
             const auto &patch=scenes.patches[i];
             bool on=first ? ((name=="farm" || name=="farm_winter") && patch.label=="Level 0")
-                          : choicesByMap.value(name).contains(patch.symbol);
+                          : choicesByMap.value(name).contains(patch.key());
             if (date.season>=0 && (patch.group=="Season" || patch.group=="Parasols"))
                 on=patch.label==QStringList{"Spring","Summer","Fall","Winter"}.at(date.season);
             sceneList->topLevelItem(i)->setCheckState(0,on?Qt::Checked:Qt::Unchecked);
@@ -1701,9 +1749,10 @@ QWidget *Editor::calendarControls()
                     changed=true;
                 }
             }
-            if (changed) { rememberScenes(); previewScenes(); }
+            if (changed) rememberScenes();
         }
         prepareSeason();
+        previewScenes();
         const bool playing=next>=0 && mainPlayer->playing() && groupFrame>=0;
         routes->setCurrentItem(nullptr);
         updateMaps();
@@ -2105,20 +2154,21 @@ void Editor::render()
     if (project.map.name.isEmpty()) return;
     int mask=0;
     for (int i=0;i<3;++i) if (visible[i]->isChecked()) mask|=1<<i;
-    seasonView.map=displayed();
+    auto display=previewing?preview:seasonView;
+    display.map=displayed();
     // Field items replace BG2 cells before BG1 is drawn. Keep these runtime
     // writes out of the selected layout, tile brush and undo history.
-    auto &cells=seasonView.map.cells[1];
+    auto &cells=display.map.cells[1];
     QList<QPair<QPoint,QImage>> sprites;
     if (mask&2) for (const auto &marker:canvas->fieldMarkers()) {
         if (marker.sprite.isNull()) continue;
         const auto rect=marker.tiles();
-        for (int y=rect.top()/8;y<=rect.bottom()/8 && y<seasonView.map.height;++y)
-            for (int x=rect.left()/8;x<=rect.right()/8 && x<seasonView.map.width;++x)
-                cells[y*seasonView.map.width+x]=0x3ff;
+        for (int y=rect.top()/8;y<=rect.bottom()/8 && y<display.map.height;++y)
+            for (int x=rect.left()/8;x<=rect.right()/8 && x<display.map.width;++x)
+                cells[y*display.map.width+x]=0x3ff;
         sprites.append({rect.topLeft(),marker.sprite});
     }
-    canvas->setImage(seasonView.render(palette->currentIndex(),mask,sprites));
+    canvas->setImage(display.render(palette->currentIndex(),mask,sprites));
     updateMarks();
 }
 
@@ -2376,7 +2426,7 @@ void Editor::rememberScenes()
     auto &saved=choicesByMap[project.map.name];
     saved.clear();
     for (int i=0;i<scenes.patches.size();++i)
-        if (sceneList->topLevelItem(i)->checkState(0)==Qt::Checked) saved.append(scenes.patches[i].symbol);
+        if (sceneList->topLevelItem(i)->checkState(0)==Qt::Checked) saved.append(scenes.patches[i].key());
     if (!project.root.isEmpty() && !scenes.patches.isEmpty())
         editorSettings().setValue("selected/"+localKey(),saved);
 }
@@ -2398,8 +2448,9 @@ void Editor::previewScenes()
         if (sceneList->topLevelItem(i)->checkState(0)==Qt::Checked) selectedPatches.append(i);
     previewing=!selectedPatches.isEmpty();
     if (previewing) {
-        preview=project;
-        preview.map=scenes.compose(project.map,selectedPatches);
+        preview=seasonView;
+        preview.map=project.map;
+        scenes.apply(preview,selectedPatches);
     } else preview={};
     baseButton->setEnabled(previewing);
     restoreTool();
