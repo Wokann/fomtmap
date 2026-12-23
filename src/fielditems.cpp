@@ -18,17 +18,34 @@ QRgb tint(QRgb rgb,int season,int weather)
                 blend(qBlue(rgb),rain?12:season==0?0:21));
 }
 const QStringList seasons{"Spring","Summer","Fall","Winter","All seasons"};
+
+QString mapAsset(const Project &p,const QString &group,const QString &name)
+{
+    for (const auto &dir:QStringList{group,"graphics/maps/"}) {
+        const auto path=p.root+'/'+p.mapSources.authored(p.root,dir+name);
+        if (QFileInfo(path).canonicalFilePath()==path) return path;
+    }
+    return {};
+}
 }
 
 int Editor::fieldSeason() const
 {
     if (date.season>=0) return date.season;
-    return project.map.name.endsWith("_winter")?3:0;
+    return project.seasonalLayout(project.map.name,false)!=project.map.name?3:0;
 }
 
 QImage Project::fieldTilemap(const QString &kind,QSize size,int palette) const
 {
-    QFile file(root+"/graphics/maps/"+map.name+"/"+kind.toLower()+"_tilemap.map");
+    const auto name=kind.toLower()+"_tilemap.map";
+    const auto owner=locationForLayout(map.name).mid(4).toLower();
+    auto folder=QFileInfo(mapSources.layoutPaths.value(map.name)).path();
+    folder.replace("/layouts/","/scenes/");
+    auto path=mapAsset(*this,folder+'/',name);
+    if (path.isEmpty()) path=mapAsset(*this,"data/maps/"+owner+"/scenes/",name);
+    if (path.isEmpty()) path=mapAsset(*this,"graphics/maps/",map.name+'/'+name);
+    if (path.isEmpty()) return {};
+    QFile file(path);
     if (!file.open(QIODevice::ReadOnly) || file.size()!=size.width()*size.height()/32) return {};
     const auto data=file.readAll();
     QImage result(size,QImage::Format_ARGB32);
@@ -44,9 +61,10 @@ QImage Project::fieldTilemap(const QString &kind,QSize size,int palette) const
 void Project::applySeason(int season,int weather,const QImage &flower,const QImage &nightFlower)
 {
     if (sheet.isNull()) return;
-    const auto folder=root+"/graphics/maps/";
     auto bank=[&](QString name,int index,int p,int count){
-        QFile file(folder+name+".pal");
+        const auto path=mapAsset(*this,"graphics/maps/palettes/",name+".pal");
+        if (path.isEmpty()) return;
+        QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) return;
         const auto fields=file.readAll().simplified().split(' ');
         if (fields.value(0)!="JASC-PAL" || fields.size()<3+count*3) return;
@@ -86,8 +104,12 @@ void Project::applySeason(int season,int weather,const QImage &flower,const QIma
                    source.constScanLine((from+j)/cols*8+y)+(from+j)%cols*8,8);
     };
     if (map.name.startsWith("farm")) {
-        copy(QImage(folder+"farm/"+(map.name=="farm"?QString("non_winter"):QString("winter"))+"_field_base_tiles.bmp"),0,766,115);
-        if (season<3) copy(QImage(folder+"farm/"+seasons[season].toLower()+"_field_detail_tiles.bmp"),0,881,143);
+        auto tiles=[&](QString name){
+            const auto path=mapAsset(*this,"graphics/maps/tilesets/","farm/"+name+".bmp");
+            return path.isEmpty()?QImage():QImage(path);
+        };
+        copy(tiles(map.name=="farm"?"non_winter_field_base_tiles":"winter_field_base_tiles"),0,766,115);
+        if (season<3) copy(tiles(seasons[season].toLower()+"_field_detail_tiles"),0,881,143);
     } else if (!flower.isNull()) {
         if (map.name=="south_side_town" && season==1) copy(sheet,0x3e8,0x3e4,4);
         copy(flower,0,map.name=="ellen_house"?0x180:0x3e0,4);

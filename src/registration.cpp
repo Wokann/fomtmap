@@ -797,8 +797,27 @@ void Project::duplicateLayout(const QString &name)
     const auto stem=symbolStem(name);
     QStringList receipt;
     const auto dataFile=mapSources.layoutFile;
-    const auto graphicsFile=definitions.value(map.name).graphicsFile;
-    if (!graphicsFile.endsWith(".c") || graphicsFile.contains(QRegularExpression(R"(\.(jp|us|eu|de)\.c$)")))
+    auto graphicsFile=definitions.value(map.name).graphicsFile;
+    static const QRegularExpression regional(R"(\.(jp|us|eu|de)\.c$)");
+    // A shared include may be emitted from a different unit in another region.
+    if (graphicsFile.contains(regional)) {
+        const auto fields=mapSources.fields(root,map.name);
+        for (const auto &code:regions) {
+            if (code==region) continue;
+            MapSources other;
+            other.scan(root,code,localization);
+            for (const auto &symbol:fields.mid(3,3)) {
+                const auto candidate=other.graphics.value(symbol);
+                if (candidate.source.endsWith(".inc") && candidate.source==mapSources.graphics.value(symbol).source &&
+                    candidate.unit.endsWith(".c") && !candidate.unit.contains(regional)) {
+                    graphicsFile=candidate.unit;
+                    break;
+                }
+            }
+            if (!graphicsFile.contains(regional)) break;
+        }
+    }
+    if (!graphicsFile.endsWith(".c") || graphicsFile.contains(regional))
         reject("Need a shared graphics translation unit to register layers: "+graphicsFile);
     auto &maps=changes.edit(dataFile);
     auto &ids=changes.edit(enumFile);
@@ -826,11 +845,14 @@ void Project::duplicateLayout(const QString &name)
         layout.replace(original,replacement);
     };
     QByteArray declarations,resources,codecs;
+    bool needsGraphicsDir=false;
     for (int i=0;i<3;++i) {
         const auto layer=map.layers.at(i);
         if (layer.isEmpty()) continue;
         const auto symbol=stem+"TilemapLayer"+QByteArray::number(i)+"Lz";
-        const auto path=graphics+"/"+name+"_layer_"+QString::number(i)+".map";
+        const bool local=layer.startsWith("data/maps/");
+        needsGraphicsDir|=!local;
+        const auto path=(local?layoutDir+"/layer_":graphics+"/"+name+"_layer_")+QString::number(i)+".map";
         substitute(3+i,symbol);
         changes.create(path,bytes(root+'/'+layer));
         declarations+="extern u8 const "+symbol+"[];\n";
@@ -905,7 +927,8 @@ void Project::duplicateLayout(const QString &name)
     insert(rules,receipt,"%.lz: % $(FOMT_LZ_TOOL)",codecs);
     QStringList created;
     try {
-        QStringList dirs={data,graphics};
+        QStringList dirs={data};
+        if (needsGraphicsDir) dirs<<graphics;
         if (grouped) dirs<<data+"/layouts"<<layoutDir;
         for (const auto &dir:dirs) {
             QDir parent(QFileInfo(root+'/'+dir).absolutePath());

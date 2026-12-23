@@ -999,6 +999,35 @@ private slots:
             Editor ui("en");
             ui.show();
             QVERIFY(ui.openProject(tmp.path(),"jp","mothers_hill_middle"));
+            auto bindings=ui.findChild<QPushButton*>("locationLayouts");
+            QVERIFY(bindings);
+            if (bindings->isVisible()) {
+                auto change=[&](QString name){
+                    QTimer::singleShot(0,&ui,[name]{
+                        auto dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                        if (!dlg) return;
+                        auto location=dlg->findChild<QComboBox*>("locationToken");
+                        if (!location) { dlg->reject(); return; }
+                        location->setCurrentText("MAP_FARMHOUSE");
+                        if (dlg->findChild<QComboBox*>("layoutChoice2")) {
+                            location->setCurrentText("MAP_FARM");
+                            if (auto winter=dlg->findChild<QComboBox*>("layoutChoice-1")) {
+                                winter->setCurrentText(name);
+                                dlg->accept();
+                                return;
+                            }
+                        }
+                        dlg->reject();
+                    });
+                    bindings->click();
+                    Project reopened;
+                    reopened.open(tmp.path(),"us");
+                    QCOMPARE(reopened.layoutForMap("MAP_FARM",true),name);
+                    QCOMPARE(reopened.layoutForMap("MAP_FARM"),QString("farm"));
+                };
+                change("rose_square_winter");
+                change("farm_winter");
+            }
             ui.findChild<QPushButton*>("inspect")->click();
             auto canvas=ui.findChild<Canvas*>("canvas");
             const int z=canvas->scale();
@@ -1337,9 +1366,11 @@ private slots:
             source.load("farm");
             put("data/maps/farm/terrain.inc",legacyTerrain(source));
         }
-        for (const auto &name : {"farm_and_tutorial_tiles.bmp","farm_day_and_tutorial_palette.pal",
-                                 "farm_night_palette.pal","farm_layer_0.map","farm_layer_1.map","farm_layer_2.map"})
-            copy(QString("graphics/maps/farm/")+name);
+        Project reference;
+        reference.open(game,"jp");
+        reference.load("farm");
+        copy(reference.map.tiles);
+        for (const auto &path:reference.map.palettes+reference.map.layers) copy(path);
         put("data/scripts/fomt_scripts.mary.h","mary_script_table {\n NULL,\n Start,\n};");
         put("data/scripts/another_file.mary.c","void Start(void) {\n}\n");
         Editor editor("en");
@@ -1569,7 +1600,7 @@ private slots:
         respond(QMessageBox::Save);
         save->click();
         QVERIFY(!save->isEnabled());
-        const auto bytes=readFile(tmp.filePath("graphics/maps/farm/farm_layer_0.map"));
+        const auto bytes=readFile(tmp.filePath(reference.map.layers.first()));
         QCOMPARE(bytes.left(2),QByteArray::fromHex("ff03"));
         auto layer=editor.findChild<QButtonGroup*>("layer");
         layer->button(3)->click();

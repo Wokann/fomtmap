@@ -203,7 +203,8 @@ QStringList Project::indexMaps()
             if (it == mapSources.graphics.cend())
                 fail("Unresolved map resource: " + key + " in " + name);
             const auto path = asset(it->payload);
-            if (!path.startsWith("graphics/") || QDir::cleanPath(path)!=path || path.contains('\\'))
+            const bool layer=path.startsWith("data/maps/") && path.endsWith(".map");
+            if ((!path.startsWith("graphics/") && !layer) || QDir::cleanPath(path)!=path || path.contains('\\'))
                 fail("Invalid graphics path: "+path);
             return mapSources.authored(root,path);
         };
@@ -460,6 +461,17 @@ void Project::indexScripts(const QStringList &terrainSymbols)
         for (const auto &other:related.value(symbol))
             for (const auto &map:direct.value(other)) candidates.insert(map);
         if (candidates.size()==1) add(symbol,*candidates.cbegin());
+        else if (!candidates.isEmpty()) {
+            // Several concrete layouts can still identify one logical destination.
+            QStringList matches;
+            for (const auto &token:mapSources.locations) {
+                bool covers=true;
+                for (const auto &name:candidates)
+                    if (!mapSources.usesLayout(token,name)) { covers=false; break; }
+                if (covers) matches<<token;
+            }
+            if (matches.size()==1) add(symbol,layoutForMap(matches.first()));
+        }
     }
     const auto tablePath=format.table;
     if (QFileInfo::exists(root+'/'+QString(tablePath))) {
