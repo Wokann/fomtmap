@@ -825,8 +825,7 @@ void Project::saveBinaryTerrain()
     if (grid==originalGrid) return;
     for (int i=savedAttributes;i<count;++i) appendTerrain(table,map.attributes.at(i));
     if (embedded) {
-        const auto grids=mapSources.inlineGrids.value(map.terrain);
-        writeGrid(table,grids.contains(region)?region:QString(),grid,map.width);
+        writeGrid(table,mapSources.gridKey(map.terrain,region),grid,map.width);
     } else edits.next[gridFile]=grid;
     if (table==originalTerrain) edits.next.remove(map.terrain);
     auto disk=currentMaps(region);

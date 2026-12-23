@@ -158,6 +158,9 @@ QStringList Project::indexMaps()
     QSet<QString> terrainSymbols;
     QMultiHash<QString,QString> triggers;
     for (auto it=mapSources.terrainRecords.cbegin();it!=mapSources.terrainRecords.cend();++it) {
+        const auto grid=it.value().value("grid");
+        if (grid.isObject()) for (const auto &code:regions)
+            if (!grid.toObject().contains(code)) fail(it.key()+": missing grid for "+code);
         const auto attrs=MapSources::attributeRows(it.value());
         if (attrs.isEmpty() || attrs.size()>256) fail(it.key()+": invalid terrain table");
         for (const auto &value:attrs) {
@@ -594,7 +597,7 @@ void Project::readTerrain(const Definition &def)
         if (mapSources.inlineGrids.contains(map.terrain)) {
             const auto grids=mapSources.inlineGrids.value(map.terrain);
             gridFile=map.terrain;
-            originalGrid=grids.value(region,grids.value(QString()));
+            originalGrid=grids.value(mapSources.gridKey(map.terrain,region));
         } else {
             const auto files=mapSources.terrainGrids.value(map.terrain);
             gridFile=files.value(region,files.value(QString()));

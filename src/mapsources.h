@@ -32,6 +32,7 @@ struct MapSources {
     QHash<QString,QJsonObject> terrainRecords;
     QHash<QString,QMap<QString,QString>> terrainGrids;
     QHash<QString,QMap<QString,QByteArray>> inlineGrids;
+    QString gridKey(const QString &file,const QString &region) const;
     static QJsonArray attributeRows(const QJsonObject &record);
     static qsizetype attributeEnd(const QByteArray &data,const QString &file);
     QHash<QString, QString> terrainOwners;

@@ -101,6 +101,32 @@ static void exercise(const Project &game,const QString &base)
             p.map.grid[0]=first;
             p.save(-1);
             check(read(file)==original,"Inline terrain formatting changed");
+            if (p.regions.contains("de") && p.regions.contains("us")) {
+                auto data=QJsonDocument::fromJson(original).object();
+                const auto grid=data.value("grid");
+                QJsonObject variants{{"jp",grid},{"us",grid},{"eu","us"},{"de","us"}};
+                data["grid"]=variants;
+                put(file,QJsonDocument(data).toJson());
+                Project shared;
+                shared.open(root,"de");
+                shared.load("farm");
+                shared.map.grid[0]=first==9?10:9;
+                shared.save(-1);
+                const auto saved=QJsonDocument::fromJson(read(file)).object()["grid"].toObject();
+                check(saved["jp"]==grid && saved["us"]!=grid && saved["eu"]=="us" && saved["de"]=="us",
+                      "Regional terrain alias overwritten");
+                for (const QString target:{"eu","xxx",""}) {
+                    variants["de"]=target;
+                    if (target.isEmpty()) variants.remove("de");
+                    data["grid"]=variants;
+                    put(file,QJsonDocument(data).toJson());
+                    bool rejected=false;
+                    try { Project invalid; invalid.open(root,"de"); }
+                    catch (const std::exception &e) { rejected=QByteArray(e.what()).contains("grid"); }
+                    check(rejected,"Invalid regional terrain reference");
+                }
+                put(file,original);
+            }
         }
     }
     QString bare;

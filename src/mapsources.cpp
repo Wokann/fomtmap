@@ -280,7 +280,7 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
             symbols.insert(key);
         }
         auto addGrid=[&](QString code,QJsonValue value) {
-            if (record.value("grid").isArray()) {
+            if (record.value("grid").isArray() || record.value("grid").isObject()) {
                 const auto rows=value.toArray();
                 if (rows.isEmpty() || rows.size()!=obj.value("height").toInt()) fail(json+": invalid height "+code);
                 QByteArray cells;
@@ -304,7 +304,18 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
             grids.insert(grid);
             terrainGrids[json].insert(code,grid);
         };
-        addGrid({},record.value("grid"));
+        const auto grid=record.value("grid");
+        if (grid.isObject()) {
+            const auto byRegion=grid.toObject();
+            if (record.contains("regionalGrids") || !byRegion.contains(region))
+                fail(json+": ambiguous or missing grid for "+region);
+            for (auto it=byRegion.begin();it!=byRegion.end();++it) {
+                if (!Regex("^[a-z][a-z0-9_-]*$").match(it.key()).hasMatch()) fail(json+": invalid region");
+                if (it.value().isArray()) addGrid(it.key(),it.value());
+                else if (!it.value().isString() || !byRegion.value(it.value().toString()).isArray())
+                    fail(json+": invalid grid reference "+it.key());
+            }
+        } else addGrid({},grid);
         const auto variants=record.value("regionalGrids");
         if (!variants.isUndefined() && !variants.isObject()) fail(json+": invalid regional grids");
         const auto entries=variants.toObject();
@@ -363,6 +374,13 @@ QJsonArray MapSources::attributeRows(const QJsonObject &record)
 
 // QJsonObject collapses duplicate keys. Inspect the original member names
 // before accepting a numbered dictionary or inserting a new row.
+QString MapSources::gridKey(const QString &file,const QString &region) const
+{
+    const auto grid=terrainRecords.value(file).value("grid");
+    if (grid.isObject()) return grid.toObject().value(region).toString(region);
+    return inlineGrids.value(file).contains(region)?region:QString();
+}
+
 qsizetype MapSources::attributeEnd(const QByteArray &data,const QString &file)
 {
     static const Regex header(R"re("attributes"\s*:\s*\{)re");
