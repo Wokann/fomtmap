@@ -1,5 +1,6 @@
 #pragma once
 #include "mapsources.h"
+#include "scheduleroute.h"
 
 #include <QHash>
 #include <QImage>
@@ -50,6 +51,7 @@ public:
     QString textDirectory() const { return localization.isEmpty()?region:localization; }
     QStringList names;
     MapSources mapSources;
+    QMap<QString,NpcSchedule> schedules;
     Layout map;
     struct Door {
         QString id, file, layout, winterLayout;

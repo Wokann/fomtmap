@@ -151,6 +151,7 @@ private:
     void locateNpcReference(int index);
     void loadRoutes();
     void editRoute();
+    void editSchedule();
     SourceEdit::Position pendingPosition;
     int pendingCursor=-1;
     QString missingEvent;

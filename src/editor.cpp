@@ -491,6 +491,13 @@ QWidget *Editor::browser()
     auto routeEditor=button("Edit route","editRoute");
     routeEditor->setEnabled(false);
     npcBox->addWidget(routeEditor);
+    auto scheduleEditor=button("Edit schedule","editSchedule");
+    scheduleEditor->setEnabled(false);
+    npcBox->addWidget(scheduleEditor);
+    connect(scheduleEditor,&QPushButton::clicked,this,&Editor::editSchedule);
+    connect(routes,&QTreeWidget::currentItemChanged,this,[this,scheduleEditor](QTreeWidgetItem *item){
+        scheduleEditor->setEnabled(item && project.schedules.contains(item->data(0,Qt::UserRole+4).toString()));
+    });
     connect(routeEditor,&QPushButton::clicked,this,&Editor::editRoute);
     connect(routes,&QTreeWidget::currentItemChanged,this,[this,routeEditor](QTreeWidgetItem *item){
         pages->setTabEnabled(1,routePage->layout()->count() || (item && !item->isHidden()));

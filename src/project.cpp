@@ -134,6 +134,7 @@ void Project::open(const QString &folder, const QString &gameRegion,const QStrin
     next.indexScripts(next.indexMaps());
     const auto items=FieldTable::read(next.root);
     if (!items.error.isEmpty()) fail(items.error);
+    next.schedules=NpcSchedule::read(next.root,next.region,next.regions);
     *this = std::move(next);
 }
 

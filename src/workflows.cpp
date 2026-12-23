@@ -529,8 +529,8 @@ void Editor::prepareMainPlayer()
     const auto path=item->data(0,Qt::UserRole).value<QPolygon>();
     if (path.size()<2) { prepareGroupPlayer(); return; }
     const auto file=project.root+"/src/npc_schedule_"+name+".cc";
-    ScheduleRoute route;
-    if (QFileInfo(file).canonicalFilePath()!=file ||
+    auto route=item->data(0,Qt::UserRole+8).value<ScheduleRoute>();
+    if (route.json()?!route.current():QFileInfo(file).canonicalFilePath()!=file ||
         !route.load(file,item->data(0,Qt::UserRole+6).toInt(),item->data(0,Qt::UserRole+7).toByteArray(),path)) {
         status->setText(t("Route changed or unsupported"));
         return;
@@ -625,6 +625,59 @@ void Editor::loadRoutes()
         R"(\s*=\s*(0x[\da-fA-F]+|\d+))").match(QString::fromUtf8(constants.readAll()));
     if (!match.hasMatch()) return;
     const int location=match.captured(1).toInt(nullptr,0);
+    auto show=[&](QString name,QString file,int index,int facing,const ScheduleRoute &motion,
+                  const QMap<QPair<int,int>,QStringList> &times,QByteArray digest){
+        // The logical location is shared by all upgrade levels. Construction
+        // happens in the previous room. Family routines use the large house.
+        if (layout=="farmhouse") {
+            if (name=="gotz" && index>=18 && index<=20 && index-18!=level) return;
+            if (level<2 && QStringList{"ann","elli","karen","mary","popuri","child"}.contains(name)) return;
+        }
+        if (name=="gotz" && (layout=="barn" || layout=="chicken_coop") && level>0) return;
+        const auto line=motion.path();
+        auto clock=[](int minute){return QTime(6,0).addSecs(minute*60).toString("HH:mm");};
+        for (auto time=times.cbegin();time!=times.cend();++time) {
+            auto title=clock(time.key().first)+"–"+clock(time.key().second)+"  "+
+                gameNames.actor(name)+"  #"+QString::number(index);
+
+            const auto symbol=actors.scripts.value(name);
+            const auto frame=actors.frames.value(name).value(facing);
+            const QRect bounds(0,0,project.map.width*8,project.map.height*8);
+            if (std::none_of(line.cbegin(),line.cend(),[&](QPoint p){return bounds.contains(p);}))
+                title+=" · "+t("Off map");
+            auto item=new QTreeWidgetItem(routes,{title});
+            if (!frame.isNull()) item->setIcon(0,QPixmap::fromImage(frame.copy(32,32,32,40)));
+            item->setData(0,Qt::UserRole+3,symbol);
+            item->setData(0,Qt::UserRole+4,name);
+            item->setData(0,Qt::UserRole+11,QString("%1:%2:%3:%4").arg(name).arg(index)
+                          .arg(time.key().first).arg(time.key().second));
+            item->setData(0,Qt::UserRole+5,facing);
+            item->setData(0,Qt::UserRole+6,index);
+            item->setData(0,Qt::UserRole+7,digest);
+            item->setData(0,Qt::UserRole+10,time.value());
+            item->setData(0,Qt::UserRole+8,QVariant::fromValue(motion));
+            item->setToolTip(0,t("Possible route")+" · "+file+" · entries: "+time.value().join(", ")+"\n"+
+                (project.scripts().contains(symbol)?symbol:t("NPC script missing")));
+            item->setData(0,Qt::UserRole,QVariant::fromValue(line));
+            item->setData(0,Qt::UserRole+1,time.key().first);
+            item->setData(0,Qt::UserRole+2,time.key().second);
+        }
+    };
+    for (auto it=project.schedules.cbegin();it!=project.schedules.cend();++it) {
+        const auto &npc=it.value();
+        scheduleTables.insert(it.key(),npc.choices);
+        for (int id=0;id<npc.paths.size();++id) {
+            const auto &path=npc.paths.at(id);
+            if (path.map!=npcMap || path.map=="MAP_NONE") continue;
+            QMap<QPair<int,int>,QStringList> times;
+            for (int n=0;n<npc.tables.size();++n) {
+                const auto &table=npc.tables.at(n);
+                for (int j=0;j<table.size();++j) if (table[j].path==id)
+                    times[{table[j].minute,j+1<table.size()?table[j+1].minute:1440}]<<QString::number(n);
+            }
+            show(it.key(),"data/npcs/"+it.key()+"/paths.json",id,path.facing,path.route,times,{});
+        }
+    }
     const QDir folder(project.root+"/src");
     const QRegularExpression payload(R"(\{\s*(?:\w+\.points_(\d+),\s*ARRAY_COUNT\([^)]+\)|nullptr,\s*0),\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+),\s*(true|false|[01])\s*\})");
     const QRegularExpression section(R"(//\s*(entries|points)_(\d+)\s*\{([\s\S]*?)\n\s*\},)");
@@ -636,6 +689,7 @@ void Editor::loadRoutes()
         const auto digest=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256);
         const auto body=QString::fromUtf8(bytes);
         const auto name=file.mid(13).chopped(3);
+        if (project.schedules.contains(name)) continue;
         scheduleTables.insert(name,ScheduleDate::tables(body));
         QHash<int,QString> points,entries;
         for (auto iter=section.globalMatch(body);iter.hasNext();) {
@@ -656,17 +710,9 @@ void Editor::loadRoutes()
             ++index;
             if (path.captured(4).toInt()!=location) continue;
 
-            // The logical location is shared by all upgrade levels. Construction
-            // happens in the previous room. Family routines use the large house.
-            if (layout=="farmhouse") {
-                if (name=="gotz" && index>=18 && index<=20 && index-18!=level) continue;
-                if (level<2 && QStringList{"ann","elli","karen","mary","popuri","child"}.contains(name)) continue;
-            }
-            if (name=="gotz" && (layout=="barn" || layout=="chicken_coop") && level>0) continue;
             QPoint pos(path.captured(2).toInt(),path.captured(3).toInt());
             const bool speed=path.captured(6)=="true" || path.captured(6)=="1";
             auto motion=ScheduleRoute::forPreview(pos,speed,path.captured(1).isEmpty()?QString():points.value(path.captured(1).toInt()));
-            const auto line=motion.path();
             QMap<QPair<int,int>,QStringList> times;
             for (auto table=entries.cbegin();table!=entries.cend();++table) {
                 auto items=entry.globalMatch(table.value());
@@ -678,34 +724,7 @@ void Editor::loadRoutes()
                     times[{start,end}]<<QString::number(table.key());
                 }
             }
-            auto clock=[](int minute){return QTime(6,0).addSecs(minute*60).toString("HH:mm");};
-            for (auto time=times.cbegin();time!=times.cend();++time) {
-                auto title=clock(time.key().first)+"–"+clock(time.key().second)+"  "+
-                    gameNames.actor(name)+"  #"+QString::number(index);
-
-                const int facing=path.captured(5).toInt();
-                const auto symbol=actors.scripts.value(name);
-                const auto frame=actors.frames.value(name).value(facing);
-                const QRect bounds(0,0,project.map.width*8,project.map.height*8);
-                if (std::none_of(line.cbegin(),line.cend(),[&](QPoint p){return bounds.contains(p);}))
-                    title+=" · "+t("Off map");
-                auto item=new QTreeWidgetItem(routes,{title});
-                if (!frame.isNull()) item->setIcon(0,QPixmap::fromImage(frame.copy(32,32,32,40)));
-                item->setData(0,Qt::UserRole+3,symbol);
-                item->setData(0,Qt::UserRole+4,name);
-                item->setData(0,Qt::UserRole+11,QString("%1:%2:%3:%4").arg(name).arg(index)
-                              .arg(time.key().first).arg(time.key().second));
-                item->setData(0,Qt::UserRole+5,facing);
-                item->setData(0,Qt::UserRole+6,index);
-                item->setData(0,Qt::UserRole+7,digest);
-                item->setData(0,Qt::UserRole+10,time.value());
-                item->setData(0,Qt::UserRole+8,QVariant::fromValue(motion));
-                item->setToolTip(0,t("Possible route")+" · "+file+" · entries: "+time.value().join(", ")+"\n"+
-                    (project.scripts().contains(symbol)?symbol:t("NPC script missing")));
-                item->setData(0,Qt::UserRole,QVariant::fromValue(line));
-                item->setData(0,Qt::UserRole+1,time.key().first);
-                item->setData(0,Qt::UserRole+2,time.key().second);
-            }
+            show(name,file,index,path.captured(5).toInt(),motion,times,digest);
         }
     }
     routes->sortItems(0,Qt::AscendingOrder);

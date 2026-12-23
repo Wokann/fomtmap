@@ -262,6 +262,7 @@ QByteArray ScheduleRoute::pointLine(const Step &step) const
 
 QByteArray ScheduleRoute::revised() const
 {
+    if (json()) return revisedJson();
     auto bytes=original;
     const QByteArray newline=original.contains("\r\n")?"\r\n":"\n";
     QByteArray rows;
@@ -288,6 +289,7 @@ QByteArray ScheduleRoute::revisedHeader() const
 
 QString ScheduleRoute::preview(int minute,int node,int &highlight) const
 {
+    if (json()) return jsonPreview(node,highlight);
     QStringList lines=entrySources.value(minute);
     const int payloadRow=original.left(rowBegin).count('\n')+1;
     if (!lines.isEmpty()) lines<<"";
@@ -306,6 +308,7 @@ QString ScheduleRoute::preview(int minute,int node,int &highlight) const
 
 bool ScheduleRoute::save()
 {
+    if (json()) return saveJson();
     auto matches=[](const QString &path,const QByteArray &bytes){
         QFile input(path);
         return QFileInfo(path).canonicalFilePath()==path && input.open(QIODevice::ReadOnly) && input.readAll()==bytes;

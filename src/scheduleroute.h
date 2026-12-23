@@ -6,7 +6,10 @@
 #include <QStringList>
 
 class ScheduleRoute {
+    friend struct NpcSchedule;
 public:
+    bool json() const { return !scheduleFile.isEmpty(); }
+    bool current() const;
     bool load(const QString &fileName,int index,const QByteArray &digest,const QPolygon &expected);
     static ScheduleRoute forPreview(QPoint origin,bool speed,const QString &points);
     QPolygon path() const;
@@ -17,8 +20,8 @@ public:
     bool changed() const { return revised()!=original; }
     bool insert(int after,QPoint target);
     bool remove(int node);
-    bool canResize() const { return headerOffset>=0; }
-    bool canRemove(int node) const { return canResize() && node>0 && node<=steps.size() && (!initialCount || steps.size()>1); }
+    bool canResize() const { return json() || headerOffset>=0; }
+    bool canRemove(int node) const { return canResize() && node>0 && node<=steps.size() && (json() || !initialCount || steps.size()>1); }
     bool resized() const { return steps.size()!=initialCount; }
     QString headerName() const;
     QByteArray revisedHeader() const;
@@ -36,6 +39,11 @@ public:
     bool controls(int node,bool vertical) const;
     QStringList references;
 private:
+    QString scheduleFile;
+    QByteArray scheduleBytes;
+    QByteArray revisedJson() const;
+    QString jsonPreview(int node,int &highlight) const;
+    bool saveJson() const;
     struct Step { int coord,parameter,wait,facing; bool vertical; };
     QVector<Step> steps;
     QMap<int,QStringList> entrySources;
@@ -51,3 +59,20 @@ private:
     QByteArray pointLine(const Step &step) const;
 };
 Q_DECLARE_METATYPE(ScheduleRoute)
+
+struct NpcSchedule {
+    struct Entry { int minute,path; QString region; };
+    struct Path { QString map; int facing; ScheduleRoute route; };
+    QStringList choices;
+    QVector<QVector<Entry>> tables;
+    QVector<Path> paths;
+    QString symbol,selector;
+    static QMap<QString,NpcSchedule> read(const QString &root,const QString &region,const QStringList &regions);
+    void change(int table,int entry,int minute,int path) const;
+private:
+    QString folder,region;
+    QStringList regions;
+    QMap<QString,int> maps;
+    QByteArray schedules,geometry;
+    void parse();
+};

@@ -311,6 +311,70 @@ bool Editor::closeRoute(bool force)
     return true;
 }
 
+void Editor::editSchedule()
+{
+    const auto item=routes->currentItem();
+    if (!item || !closeRoute()) return;
+    const auto name=item->data(0,Qt::UserRole+4).toString();
+    const auto npc=project.schedules.value(name);
+    if (npc.tables.isEmpty()) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(gameNames.actor(name)+" · "+t("Edit schedule"));
+    QFormLayout form(&dialog);
+    form.addRow(new QLabel("data/npcs/"+name+"/schedules.json\n"+npc.selector));
+    QComboBox table,entry,path;
+    QTimeEdit time;
+    time.setDisplayFormat("HH:mm");
+    QLabel source;
+    for (int i=0;i<npc.tables.size();++i) {
+        QStringList keys;
+        for (int c=0;c<npc.choices.size();++c)
+            if (npc.choices[c]==QString::number(i)) keys<<QString::number(c);
+        table.addItem("#"+QString::number(i)+"  ←  choices ["+keys.join(", ")+"]");
+    }
+    for (int i=0;i<npc.paths.size();++i)
+        path.addItem("#"+QString::number(i)+"  "+npc.paths[i].map);
+    auto clock=[](int minute){return QTime(6,0).addSecs(minute*60);};
+    auto select=[&]{
+        const auto &rows=npc.tables.at(table.currentIndex());
+        if (entry.currentIndex()<0) return;
+        const auto &row=rows.at(entry.currentIndex());
+        time.setTime(clock(row.minute));
+        path.setCurrentIndex(row.path);
+        source.setText("minute · "+(row.region.isEmpty()?t("All regions"):row.region)+"   /   path · "+t("All regions"));
+    };
+    auto fill=[&]{
+        QSignalBlocker guard(entry);
+        entry.clear();
+        const auto &rows=npc.tables.at(table.currentIndex());
+        for (int i=0;i<rows.size();++i) {
+            const auto &row=rows[i];
+            entry.addItem(QString("#%1  %2   →   #%3").arg(i).arg(clock(row.minute).toString("HH:mm")).arg(row.path));
+            if (row.path==item->data(0,Qt::UserRole+6).toInt() && row.minute==item->data(0,Qt::UserRole+1).toInt())
+                entry.setCurrentIndex(i);
+        }
+        select();
+    };
+    form.addRow("schedules",&table);
+    form.addRow("entries",&entry);
+    form.addRow(t("Time"),&time);
+    form.addRow("path",&path);
+    form.addRow(&source);
+    table.setCurrentIndex(item->data(0,Qt::UserRole+10).toStringList().value(0).toInt());
+    connect(&table,&QComboBox::currentIndexChanged,&dialog,fill);
+    connect(&entry,&QComboBox::currentIndexChanged,&dialog,select);
+    fill();
+    QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+    form.addRow(&buttons);
+    connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if (dialog.exec()) try {
+        const int minute=(QTime(6,0).secsTo(time.time())/60+1440)%1440;
+        npc.change(table.currentIndex(),entry.currentIndex(),minute,path.currentIndex());
+        rescan();
+    } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+}
+
 void Editor::editRoute()
 {
     auto item=routes->currentItem();
@@ -323,9 +387,10 @@ void Editor::editRoute()
     const auto title=item->text(0);
     const int index=item->data(0,Qt::UserRole+6).toInt();
     const auto path=item->data(0,Qt::UserRole).value<QPolygon>();
-    const auto file=project.root+"/src/npc_schedule_"+name+".cc";
     auto state=std::make_shared<RouteSession>();
-    if (QFileInfo(file).canonicalFilePath()!=file ||
+    state->route=item->data(0,Qt::UserRole+8).value<ScheduleRoute>();
+    const auto file=project.root+(state->route.json()?"/data/npcs/"+name+"/paths.json":"/src/npc_schedule_"+name+".cc");
+    if (state->route.json()?!state->route.current():QFileInfo(file).canonicalFilePath()!=file ||
         !state->route.load(file,index,item->data(0,Qt::UserRole+7).toByteArray(),path)) {
         pages->setCurrentIndex(0);
         showError(t("Route changed or unsupported"));
@@ -686,7 +751,7 @@ void Editor::editRoute()
     connect(buttons,&QDialogButtonBox::rejected,panelRoot,[this]{closeRoute();});
     connect(buttons,&QDialogButtonBox::accepted,panelRoot,[=]{
         if (QMessageBox::question(panelRoot,t("Save"),t("Save changes to %1?").arg(QFileInfo(file).fileName()+
-            (state->route.resized()?" + "+state->route.headerName():QString()))+
+            (state->route.resized() && !state->route.json()?" + "+state->route.headerName():QString()))+
             "\n"+usage->text()+"\n"+t("Shared route warning"),QMessageBox::Save|QMessageBox::Cancel,
             QMessageBox::Cancel)!=QMessageBox::Save) return;
         if (!state->route.save()) {
@@ -694,6 +759,7 @@ void Editor::editRoute()
             return;
         }
         closeRoute(true);
+        if (state->route.json()) { rescan(); return; }
         loadRoutes();
         const auto matches=routes->findItems(title,Qt::MatchExactly);
         if (!matches.isEmpty()) routes->setCurrentItem(matches.first());
