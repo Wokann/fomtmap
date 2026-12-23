@@ -2,6 +2,8 @@
 #include "scriptformat.h"
 
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QFile>
 #include <QPainter>
 #include <QFileInfo>
@@ -152,6 +154,22 @@ QStringList Project::indexMaps()
     const QRegularExpression references(R"re(\{\s*\{\s*(?:true|false)\s*,\s*(?:true|false)\s*,\s*(\w+)\s*,\s*(\w+))re");
     QSet<QString> terrainSymbols;
     QMultiHash<QString,QString> triggers;
+    for (auto it=mapSources.terrainRecords.cbegin();it!=mapSources.terrainRecords.cend();++it) {
+        const auto attrs=it->value("attributes").toArray();
+        if (attrs.isEmpty() || attrs.size()>256) fail(it.key()+": invalid terrain table");
+        for (const auto &value:attrs) {
+            const auto attr=value.toObject();
+            if (!attr.value("blocksMovement").isBool() || !attr.value("water").isBool()) fail(it.key()+": invalid flags");
+            for (QString key:{"step","interact"}) {
+                if (attr.value(key).isNull()) continue;
+                const auto token=attr.value(key).toString();
+                static const QRegularExpression event(R"(^EventScript_[A-Za-z0-9_]+\z)");
+                if (!event.match(token).hasMatch()) fail(it.key()+": invalid "+key+" "+token);
+                triggers.insert(it.key(),token);
+                terrainSymbols.insert(token);
+            }
+        }
+    }
     const QRegularExpression grid(R"(\bu8\s+const\s+(\w+)\[)");
     for (const auto &path : mapSources.terrainIncludes) {
         const auto body = source(path);
@@ -200,7 +218,7 @@ QStringList Project::indexMaps()
         }
         def.attributes = data[6];
         def.grid = data[7];
-        item.terrain = terrainFiles.value(def.grid);
+        item.terrain = mapSources.terrainPaths.value(name,terrainFiles.value(def.grid));
         if (item.terrain.isEmpty() && (def.grid != "nullptr" || def.attributes != "nullptr"))
             fail("Unresolved terrain: " + name);
         item.outdoor=data[10]=="MAP_ENVIRONMENT_OUTDOOR_RULES";
@@ -330,6 +348,20 @@ void Project::indexScripts(const QStringList &terrainSymbols)
     scriptNames.sort();
     indexDoors();
     QSet<QString> overlayEvents;
+    for (const auto &name:names) {
+        const auto path=mapSources.terrainPaths.value(name);
+        if (path.isEmpty()) continue;
+        const auto data=read(resolve(root,path));
+        static const QRegularExpression event(R"re("(?:step|interact)"\s*:\s*"(EventScript_\w+)")re");
+        const auto text=QString::fromLatin1(data);
+        for (auto it=event.globalMatch(text);it.hasNext();) {
+            const auto m=it.next();
+            const auto token=m.captured(1);
+            const auto site=path+":"+QString::number(1+text.left(m.capturedStart()).count('\n'));
+            if (!eventSites[token].contains(site)) eventSites[token]<<site;
+            add(token,name);
+        }
+    }
     for (const auto &door:doors)
         for (const auto &state:door.states) overlayEvents.insert(state.terrain.interact);
     for (const auto &path:mapSources.terrainIncludes) {
@@ -478,7 +510,8 @@ QStringList Project::users(const QString &relative) const
         return results;
     for (const auto &name : names) {
         const auto &item = definitions.constFind(name)->layout;
-        if (item.terrain == relative || item.tiles == relative || item.layers.contains(relative)
+        if (item.terrain == relative || mapSources.terrainGrids.value(item.terrain).values().contains(relative)
+            || item.tiles == relative || item.layers.contains(relative)
             || item.palettes.contains(relative))
             results << name;
     }
@@ -516,12 +549,33 @@ void Project::load(const QString &name)
 
 void Project::readTerrain(const Definition &def)
 {
+    originalGrid.clear();
+    gridFile.clear();
     originalTerrain.clear();
     gridTokens.clear();
     map.attributes.clear();
     map.grid.clear();
     if (map.terrain.isEmpty()) return;
     originalTerrain = read(resolve(root, map.terrain));
+    if (mapSources.terrainRecords.contains(map.terrain)) {
+        const auto record=QJsonDocument::fromJson(originalTerrain).object();
+        if (record!=mapSources.terrainRecords.value(map.terrain)) fail("Rescan changed terrain: "+map.terrain);
+        for (const auto &value:record.value("attributes").toArray()) {
+            const auto attr=value.toObject();
+            map.attributes.append(Terrain{attr.value("blocksMovement").toBool(),attr.value("water").toBool(),
+                attr.value("step").toString(),attr.value("interact").toString()});
+        }
+        savedAttributes=map.attributes.size();
+        const auto files=mapSources.terrainGrids.value(map.terrain);
+        gridFile=files.value(region,files.value(QString()));
+        originalGrid=read(resolve(root,gridFile));
+        if (originalGrid.size()!=map.width*map.height) fail("Unexpected grid size: "+gridFile);
+        for (unsigned char index:originalGrid) {
+            if (index>=savedAttributes) fail("Invalid terrain index: "+gridFile);
+            map.grid.append(index);
+        }
+        return;
+    }
     const auto data = mapSources.active(originalTerrain,map.terrain);
     auto reject = [&]{ fail("Unsupported terrain data: " + map.terrain); };
     const QRegularExpression header(R"(\bFieldRenderTileAttributes\s+const\s+)" +
@@ -635,7 +689,8 @@ int Project::eventIndex(const Terrain &entry)
         if (entry.blocked==item.blocked && entry.water==item.water &&
             entry.step==item.step && entry.interact==item.interact) return index;
     }
-    if (map.attributes.size()>=256 || appendAt<0 || gridTokens.isEmpty() || appendAt>=gridTokens.first().first)
+    if (map.attributes.size()>=256 || (gridFile.isEmpty() &&
+        (appendAt<0 || gridTokens.isEmpty() || appendAt>=gridTokens.first().first)))
         return -1;
     map.attributes.append(entry);
     return map.attributes.size()-1;
@@ -643,6 +698,7 @@ int Project::eventIndex(const Terrain &entry)
 
 void Project::save(int layer)
 {
+    if (layer==-1 && !gridFile.isEmpty()) return saveBinaryTerrain();
     if (layer < -1 || layer > 2 || map.name.isEmpty()) fail("Invalid save request");
     const QString relative = layer == -1 ? map.terrain : map.layers.at(layer);
     if (relative.isEmpty()) fail("This layer has no file");

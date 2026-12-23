@@ -2,6 +2,7 @@
 
 #include <QHash>
 #include <QMap>
+#include <QJsonObject>
 #include <QSet>
 #include <QStringList>
 
@@ -25,6 +26,9 @@ struct MapSources {
     QHash<QString,QString> layoutPaths;
     QStringList fields(const QString &root,const QString &name) const;
     QStringList terrainIncludes;
+    QHash<QString,QString> terrainPaths;
+    QHash<QString,QJsonObject> terrainRecords;
+    QHash<QString,QMap<QString,QString>> terrainGrids;
     QHash<QString, QString> terrainOwners;
     QStringList tags;
     QSet<QString> defines;

@@ -959,6 +959,7 @@ private slots:
             copy(source.mapSources.registry);
             for (const auto &path:source.mapSources.layoutPaths) copy(path);
             for (const auto &path:source.mapSources.locationPaths) copy(path);
+            for (const auto &path:terrainFiles(source.mapSources)) copy(path);
         }
         QVERIFY(QDir().mkpath(tmp.filePath("data/scripts")));
         for (QString dir:{"data/maps","graphics/maps"}) {
@@ -1329,7 +1330,13 @@ private slots:
             source.open(game,"jp");
             put("data/maps/farm/layout.inc",source.mapSources.fields(source.root,"farm").join(", ").toLatin1()+", 0, 0, 0");
         }
-        copy("data/maps/farm/terrain.inc");
+        if (QFileInfo::exists(game+"/data/maps/farm/terrain.inc")) copy("data/maps/farm/terrain.inc");
+        else {
+            Project source;
+            source.open(game,"jp");
+            source.load("farm");
+            put("data/maps/farm/terrain.inc",legacyTerrain(source));
+        }
         for (const auto &name : {"farm_and_tutorial_tiles.bmp","farm_day_and_tutorial_palette.pal",
                                  "farm_night_palette.pal","farm_layer_0.map","farm_layer_1.map","farm_layer_2.map"})
             copy(QString("graphics/maps/farm/")+name);
@@ -2032,7 +2039,7 @@ private slots:
         QCOMPARE(list->currentItem()->data(1,Qt::UserRole).toString(),QString("farm"));
         auto catalog=editor.findChild<QTreeWidget*>("allEvents");
         nav->setCurrentIndex(1);
-        for (auto link:{QString("0351_:farmhouse:terrain.inc"),QString("0572_:mothers_hill_middle:game_world.cc"),
+        for (auto link:{QString("0351_:farmhouse:terrain."),QString("0572_:mothers_hill_middle:game_world.cc"),
                        QString("0978_:mine_starting_floor:world_saved_map.cc")}) {
             auto prefix=link.section(':',0,0);
             editor.findChild<QLineEdit*>("filter")->setText(prefix);

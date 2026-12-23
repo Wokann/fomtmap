@@ -104,6 +104,9 @@ private:
     QVector<QRgb> colors[2];
     QByteArray originalLayers[3];
     QByteArray originalTerrain;
+    QByteArray originalGrid;
+    QString gridFile;
+    void saveBinaryTerrain();
     int savedAttributes=0;
     qsizetype appendAt=-1;
     bool needsComma=false;

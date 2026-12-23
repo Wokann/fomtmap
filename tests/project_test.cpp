@@ -88,6 +88,7 @@ int main(int argc,char **argv)
             clone("include/map_selection.h");
             for (const auto &path:game.mapSources.layoutPaths) clone(path);
             for (const auto &path:game.mapSources.locationPaths) clone(path);
+            for (const auto &path:terrainFiles(game.mapSources)) clone(path);
         }
         check(QDir().mkpath(tmp.filePath("data/scripts")),"script dir");
         for (const auto &file : QDir(game.root+"/data/maps").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {

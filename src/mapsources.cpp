@@ -179,6 +179,12 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         }
         for (auto i=inc.globalMatch(text);i.hasNext();) {
             const auto path=i.next().captured(1);
+            if (path.startsWith("generated/maps/") && path.endsWith("/terrain.inc")) {
+                const auto json="data/maps/"+path.mid(15).chopped(3)+"json";
+                if (terrainOwners.contains(json)) fail("Duplicate terrain include: "+path);
+                terrainOwners.insert(json,file);
+                continue;
+            }
             if (path.endsWith("/layout.inc") || QDir::isAbsolutePath(path)) continue;
             auto relative=QDir::cleanPath(QFileInfo(file).path()+'/'+path);
             if (!QFileInfo::exists(root+'/'+relative)) relative=QDir::cleanPath(path);
@@ -244,6 +250,42 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
     if (table.isEmpty() || table.size()!=order.size() || order.lastKey()!=order.size()-1)
         fail(path+": layout IDs do not match "+header);
     layoutNames=order.values();
+    QSet<QString> grids,symbols;
+    for (const auto &name:layoutNames) {
+        const auto file=layoutPaths.value(name);
+        const auto obj=QJsonDocument::fromJson(input(root,file)).object();
+        if (!obj.contains("terrain")) continue;
+        if (obj.contains("terrainGrid") || obj.contains("terrainAttributes")) fail(file+": mixed terrain formats");
+        const auto value=obj.value("terrain");
+        if (value.isNull()) continue;
+        if (!relative.match(value.toString()).hasMatch()) fail(file+": invalid terrain path");
+        const auto json="data/maps/"+value.toString();
+        terrainPaths.insert(name,json);
+        if (terrainRecords.contains(json)) continue;
+        const auto record=QJsonDocument::fromJson(input(root,json)).object();
+        for (QString field:{"gridSymbol","attributesSymbol"}) {
+            const auto key=record.value(field).toString();
+            if (key.isEmpty() || symbols.contains(key)) fail(json+": missing or duplicate symbol "+key);
+            symbols.insert(key);
+        }
+        auto addGrid=[&](QString code,QString filename) {
+            static const Regex binary(R"(^[A-Za-z0-9_-][A-Za-z0-9_.-]*\.bin\z)");
+            if (!binary.match(filename).hasMatch()) fail(json+": invalid grid "+filename);
+            const auto grid=QFileInfo(json).path()+'/'+filename;
+            if (grids.contains(grid)) fail(json+": overlapping grid "+grid);
+            grids.insert(grid);
+            terrainGrids[json].insert(code,grid);
+        };
+        addGrid({},record.value("grid").toString());
+        const auto variants=record.value("regionalGrids");
+        if (!variants.isUndefined() && !variants.isObject()) fail(json+": invalid regional grids");
+        const auto entries=variants.toObject();
+        for (auto it=entries.begin();it!=entries.end();++it) {
+            if (it.key().isEmpty()) fail(json+": invalid region");
+            addGrid(it.key(),it.value().toString());
+        }
+        terrainRecords.insert(json,record);
+    }
     if (!manifest.contains("locations")) return;
     if (!manifest.value("locations").isArray()) fail(path+": invalid locations");
     static const Regex key(R"(^MAP_[A-Z0-9_]+\z)");
@@ -300,7 +342,12 @@ QStringList MapSources::fields(const QString &root,const QString &name) const
         return key;
     };
     const auto palettes=obj.value("palettes").toArray(),layers=obj.value("layers").toArray();
-    const auto attrs=obj.value("terrainAttributes"),grid=obj.value("terrainGrid");
+    auto attrs=obj.value("terrainAttributes"),grid=obj.value("terrainGrid");
+    if (obj.contains("terrain")) {
+        const auto record=terrainRecords.value(terrainPaths.value(name));
+        attrs=obj.value("terrain").isNull()?QJsonValue(QJsonValue::Null):record.value("attributesSymbol");
+        grid=obj.value("terrain").isNull()?QJsonValue(QJsonValue::Null):record.value("gridSymbol");
+    }
     const auto environment=obj.value("environment").toString();
     if (palettes.size()!=2 || layers.size()!=3 || attrs.isNull()!=grid.isNull() ||
         (environment!="MAP_ENVIRONMENT_INDOOR_RULES" && environment!="MAP_ENVIRONMENT_OUTDOOR_RULES"))

@@ -282,7 +282,7 @@ void Project::removeEvent(const QString &symbol)
     const auto sites=refs;
     for (const auto &site:sites) {
         auto file=site.section(':',0,0);
-        if (!file.startsWith("data/maps/") || !file.endsWith(".inc")) continue;
+        if (!file.startsWith("data/maps/") || (!file.endsWith(".inc") && !mapSources.terrainRecords.contains(file))) continue;
         bool found=false;
         for (const auto &name:names) {
             if (definitions.value(name).layout.terrain!=file) continue;
@@ -298,6 +298,20 @@ void Project::removeEvent(const QString &symbol)
         }
         if (!found) continue;
         auto &terrain=changes.edit(file);
+        if (mapSources.terrainRecords.contains(file)) {
+            auto obj=QJsonDocument::fromJson(terrain).object();
+            auto attrs=obj.value("attributes").toArray();
+            for (int i=0;i<attrs.size();++i) {
+                auto entry=attrs.at(i).toObject();
+                for (QString field:{"step","interact"})
+                    if (entry.value(field).toString()==symbol) entry.insert(field,QJsonValue::Null);
+                attrs.replace(i,entry);
+            }
+            obj.insert("attributes",attrs);
+            terrain=QJsonDocument(obj).toJson();
+            if (!terrain.contains(symbol.toLatin1())) refs.removeAll(site);
+            continue;
+        }
         auto data=QString::fromLatin1(terrain);
         if (data.count("FieldRenderTileAttributes const ")!=1 || data.contains('#')) continue;
         data.replace(ref,"0x0000");
@@ -587,6 +601,7 @@ void Project::restoreExtension(bool redo)
         const auto &layout=definitions.constFind(name)->layout;
         allowed.insert(mapSources.layoutPaths.value(name));
         allowed.insert(layout.terrain);
+        for (const auto &file:mapSources.terrainGrids.value(layout.terrain)) allowed.insert(file);
         allowed.insert(mapSources.terrainOwners.value(layout.terrain));
         for (const auto &layer:layout.layers) allowed.insert(layer);
     }
@@ -614,6 +629,52 @@ void Project::restoreExtension(bool redo)
         history.cursor+=redo?1:-1;
         history.save();
     });
+}
+
+static void appendTerrain(QByteArray &data,const Terrain &t)
+{
+    auto obj=QJsonDocument::fromJson(data).object();
+    auto rows=obj.value("attributes").toArray();
+    auto event=[](QString s){return s.isEmpty()?QJsonValue(QJsonValue::Null):QJsonValue(s);};
+    rows.append(QJsonObject{{"blocksMovement",t.blocked},{"water",t.water},
+                            {"step",event(t.step)},{"interact",event(t.interact)}});
+    obj.insert("attributes",rows);
+    data=QJsonDocument(obj).toJson();
+}
+
+void Project::saveBinaryTerrain()
+{
+    if (map.grid.size()!=originalGrid.size()) reject("Terrain dimensions changed");
+    Changes edits(root);
+    auto &table=edits.edit(map.terrain);
+    auto &grid=edits.edit(gridFile);
+    if (table!=originalTerrain || grid!=originalGrid) reject("Terrain changed: "+map.terrain);
+    int count=savedAttributes;
+    for (int i=0;i<map.grid.size();++i) {
+        const int index=map.grid.at(i);
+        if (index<0 || index>=map.attributes.size() || index>255) reject("Invalid terrain index");
+        count=qMax(count,index+1);
+        grid[i]=char(index);
+    }
+    if (grid==originalGrid) return;
+    for (int i=savedAttributes;i<count;++i) appendTerrain(table,map.attributes.at(i));
+    if (table==originalTerrain) edits.next.remove(map.terrain);
+    auto disk=currentMaps(region);
+    disk.load(map.name);
+    if (disk.gridFile!=gridFile || disk.map.terrain!=map.terrain || disk.map.width!=map.width ||
+        disk.map.height!=map.height || disk.mapSources.layoutPaths.value(map.name)!=mapSources.layoutPaths.value(map.name))
+        reject("Rescan changed terrain: "+map.name);
+    edits.apply(disk,map.name,[&](const Project &result){
+        if (result.gridFile!=gridFile || result.map.terrain!=map.terrain || result.map.grid!=map.grid ||
+            result.map.attributes.size()!=count) reject("Terrain verification failed: "+map.name);
+    });
+    mapSources.terrainRecords=disk.mapSources.terrainRecords;
+    firstTrigger=disk.firstTrigger;
+    eventSites=disk.eventSites;
+    eventMaps=disk.eventMaps;
+    originalGrid=disk.originalGrid;
+    originalTerrain=disk.originalTerrain;
+    savedAttributes=count;
 }
 
 void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
@@ -682,10 +743,21 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
         fills.insert(symbol,fill);
         auto &terrain=edits.edit(layout.terrain);
         if (terrain!=disk.originalTerrain) reject("Terrain changed: "+layout.terrain);
-        if (fill>=disk.savedAttributes)
-            terrain.insert(disk.appendAt,(disk.needsComma?QByteArray(","):QByteArray())+newline(terrain)+
-                "    { { "+(blocked?"true":"false")+", false, 0x0000, 0x0000 } },");
-        growGrid(terrain,symbol,w,h,width,height,fill);
+        if (!disk.gridFile.isEmpty()) {
+            if (fill>=disk.savedAttributes) appendTerrain(terrain,disk.map.attributes.at(fill));
+            for (const auto &path:disk.mapSources.terrainGrids.value(layout.terrain)) {
+                auto &grid=edits.edit(path);
+                if (grid.size()!=w*h) reject("Unexpected grid size: "+path);
+                QByteArray out(width*height,char(fill));
+                for (int row=0;row<h;++row) out.replace(row*width,w,grid.mid(row*w,w));
+                grid=out;
+            }
+        } else {
+            if (fill>=disk.savedAttributes)
+                terrain.insert(disk.appendAt,(disk.needsComma?QByteArray(","):QByteArray())+newline(terrain)+
+                    "    { { "+(blocked?"true":"false")+", false, 0x0000, 0x0000 } },");
+            growGrid(terrain,symbol,w,h,width,height,fill);
+        }
         if (w!=width) {
             const QStringList files=mapSources.registry.isEmpty() && symbol.startsWith("gFomtmap_")?QStringList{mapSources.layoutFile,mapSources.terrainOwners.value(layout.terrain)}:
                 QStringList{"include/map_terrain.hh"};
@@ -775,14 +847,32 @@ void Project::duplicateLayout(const QString &name)
     if (resources.isEmpty()) reject("Missing layers");
     if (!map.terrain.isEmpty()) {
         auto body=bytes(root+'/'+map.terrain);
-        if (body.count("FieldRenderTileAttributes const ")!=1 || body.count("u8 const ")!=1)
-            reject("Expected one terrain grid");
         const auto attrs=stem+"TerrainAttributes",grid=stem+"TerrainGrid";
-        body.replace(fields[6].toLatin1(),attrs);
-        body.replace(fields[7].toLatin1(),grid);
-        substitute(6,attrs);
-        substitute(7,grid);
-        changes.create(data+"/terrain.inc",body);
+        QString include=data+"/terrain.inc";
+        if (!gridFile.isEmpty()) {
+            if (body!=originalTerrain || map.grid.size()!=map.width*map.height) reject("Rescan terrain: "+map.terrain);
+            const auto relative=layoutDir.mid(QString("data/maps/").size())+"/terrain.json";
+            obj.insert("terrain",relative);
+            body.replace(fields[6].toLatin1(),attrs);
+            body.replace(fields[7].toLatin1(),grid);
+            changes.create(layoutDir+"/terrain.json",body);
+            for (const auto &path:mapSources.terrainGrids.value(map.terrain)) {
+                const auto source=root+'/'+path;
+                if (QFileInfo(source).canonicalFilePath()!=source) reject(path);
+                const auto binary=bytes(source);
+                if (binary.size()!=map.width*map.height) reject(path);
+                changes.create(layoutDir+'/'+QFileInfo(path).fileName(),binary);
+            }
+            include="generated/maps/"+relative.chopped(4)+"inc";
+        } else {
+            if (body.count("FieldRenderTileAttributes const ")!=1 || body.count("u8 const ")!=1)
+                reject("Expected one terrain grid");
+            body.replace(fields[6].toLatin1(),attrs);
+            body.replace(fields[7].toLatin1(),grid);
+            substitute(6,attrs);
+            substitute(7,grid);
+            changes.create(include,body);
+        }
         const auto decl="extern FieldRenderTileAttributes const "+attrs+"[];\nextern u8 const "+grid+
             "[]["+QByteArray::number(map.width)+"];\n";
         auto &terrain=changes.edit(mapSources.terrainOwners.value(map.terrain));
@@ -790,7 +880,7 @@ void Project::duplicateLayout(const QString &name)
         const auto end=header.lastIndexOf('}');
         if (end<0) reject("Missing extern block in map_terrain.hh");
         insert(header,receipt,header.mid(end),decl);
-        insert(terrain,receipt,{},"#include \""+data.toLatin1()+"/terrain.inc\"\n");
+        insert(terrain,receipt,{},"#include \""+include.toLatin1()+"\"\n");
     }
     insert(maps,receipt,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
     if (json) {
@@ -882,6 +972,7 @@ void Project::removeLayout()
         if (json || native) files<<"include/map_terrain.hh";
     }
     QRegularExpression ref("\\bMAP_DATA_"+name.toUpper()+"\\b|\\bgFomtmap_"+name+"_|(?:data|graphics)/maps/"+name+"/");
+    ref.setPattern(ref.pattern()+"|generated/maps/"+name+"/");
     ref.setPattern(ref.pattern()+"|\\b"+QString::fromLatin1(symbolStem(name))+
                    "(?:TerrainGrid|TerrainAttributes|TilemapLayer\\d+Lz)\\b");
     for (const auto &file:files) {
@@ -930,6 +1021,7 @@ void Project::removeLayout()
         files<<mapSources.registry;
     }
     files<<mapSources.layoutPaths.value(name)<<"data/maps/"+name+"/terrain.inc";
+    if (!gridFile.isEmpty()) files<<map.terrain;
     auto refs=references(root,ref,files);
     if (!refs.isEmpty()) reject("Referenced by:\n"+refs.join('\n'));
     changes.apply(*this,names.at(names.size()-2));

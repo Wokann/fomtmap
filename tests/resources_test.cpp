@@ -63,6 +63,7 @@ static void exercise(const Project &game,const QString &base)
         copy(game.mapSources.registry);
         for (const auto &path:game.mapSources.layoutPaths) copy(path);
         for (const auto &path:game.mapSources.locationPaths) copy(path);
+        for (const auto &path:terrainFiles(game.mapSources)) copy(path);
     }
 
     Project p;
@@ -155,6 +156,19 @@ static void exercise(const Project &game,const QString &base)
     p.open(root,"us");
     p.load("farm");
     const auto event=p.newEvent("Sample",{});
+    if (!p.mapSources.terrainPaths.isEmpty()) {
+        const auto old=p.map.grid[0];
+        const auto id=p.eventIndex({true,false,{},event});
+        check(id>=0,"Append terrain event");
+        p.map.grid[0]=id;
+        p.save(-1);
+        check(p.eventSites.value(event).join(',').contains("terrain.json"),"Terrain event source");
+        p.load("farm_winter");
+        check(p.map.attributes.at(p.map.grid[0]).interact==event,"Shared terrain event");
+        p.map.grid[0]=old;
+        p.save(-1);
+        p.load("farm");
+    }
     check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);
     check(!p.textPath(event).isEmpty(),event);
     const QString folder="data/maps/shared/doors/";
