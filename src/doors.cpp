@@ -26,7 +26,8 @@ QByteArray readAsset(const QString &path)
 QPoint pairOf(const QJsonObject &obj,const QString &key)
 {
     const auto values=obj.value(key).toArray();
-    check(values.size()==2 && values.at(0).toInt(-1)>=0 && values.at(1).toInt(-1)>=0,key);
+    check(values.size()==2 && values.at(0).toInt(-1)>=0 && values.at(1).toInt(-1)>=0 &&
+          values.at(0).toInt()<=255 && values.at(1).toInt()<=255,key);
     return {values.at(0).toInt(),values.at(1).toInt()};
 }
 }
@@ -34,7 +35,7 @@ QPoint pairOf(const QJsonObject &obj,const QString &key)
 void Project::indexDoors()
 {
     static const QRegularExpression identifier("^DOOR_[A-Za-z0-9_]+$");
-    static const QRegularExpression filename("^[A-Za-z0-9_][-A-Za-z0-9_.]*\\.map$");
+    static const QRegularExpression filename("^[-A-Za-z0-9_.]+\\.map$");
     for (const auto &name:names) {
         const auto relative="data/maps/"+name+"/doors/";
         const QDir dir(root+'/'+relative);
@@ -67,11 +68,12 @@ void Project::indexDoors()
                 out.tiles.resize(count);
                 qFromLittleEndian<quint16>(raw.constData(),count,out.tiles.data());
                 const auto terrain=state.value("terrain").toString();
-                check(terrain=="blocked" || terrain=="clear",d.file+": terrain");
+                check(terrain==(i?"clear":"blocked") && state.contains("interact")==!i,
+                      d.file+": terrain or interaction");
                 out.terrain.blocked=terrain=="blocked";
                 if (state.contains("interact")) {
                     const auto script=state.value("interact").toString();
-                    check(!script.isEmpty() && sources.contains(script),d.file+": interact "+script);
+                    check(script.startsWith("EventScript_") && sources.contains(script),d.file+": interact "+script);
                     out.terrain.interact=script;
                     if (!eventMaps[script].contains(name)) eventMaps[script]<<name;
                     if (!firstTrigger.contains(script)) firstTrigger.insert(script,name);

@@ -190,6 +190,8 @@ int main(int argc,char **argv)
         Project game;
         for (const auto &region:{"jp","us"}) {
             game.open(app.arguments().at(1),region);
+            for (const auto &door:game.doors)
+                check(!game.warnings.contains("Missing terrain script: "+door.id+"_INTERACT"),door.id);
             int bare=0;
             for (const auto &name:game.names) {
                 game.load(name);

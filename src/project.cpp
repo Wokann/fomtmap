@@ -404,8 +404,12 @@ void Project::indexScripts(const QStringList &terrainSymbols)
         for (const auto &symbol : scriptNames)
             if (!registered.contains(symbol)) warnings<<"Definition absent from table: "+symbol;
     } else warnings<<"Missing script table";
-    for (const auto &symbol : terrainSymbols)
+    for (const auto &symbol : terrainSymbols) {
+        // mapcompiler emits <door>_INTERACT from the validated closed state.
+        const QString suffix="_INTERACT";
+        if (symbol.endsWith(suffix) && doors.contains(symbol.chopped(suffix.size()))) continue;
         if (!sources.contains(symbol)) warnings<<"Missing terrain script: "+symbol;
+    }
     for (const auto &symbol : called)
         if (!sources.contains(symbol)) warnings<<"Missing "+format.jump+" target: "+symbol;
     warnings.removeDuplicates();
