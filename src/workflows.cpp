@@ -122,6 +122,11 @@ void Editor::configureEvent()
     QDialog dialog(this);
     dialog.setWindowTitle(t("Set event")+QString(" (%1, %2)").arg(cell.x()).arg(cell.y()));
     auto form=new QFormLayout(&dialog);
+    auto blocked=new QCheckBox(t("Blocked"));
+    auto water=new QCheckBox(t("Water"));
+    blocked->setChecked(entry.blocked);
+    water->setChecked(entry.water);
+    form->addRow(blocked,water);
     auto picker=[&](QString key,QString current){
         auto combo=new QComboBox;
         combo->setEditable(true);
@@ -155,6 +160,8 @@ void Editor::configureEvent()
     connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
     if (!dialog.exec()) return;
+    entry.blocked=blocked->isChecked();
+    entry.water=water->isChecked();
     entry.step=step->currentText().trimmed();
     entry.interact=use->currentText().trimmed();
     for (const auto &symbol:{entry.step,entry.interact})
