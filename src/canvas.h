@@ -39,6 +39,7 @@ public:
     void setStamp(QSize size) { stamp=size; update(); }
     void setGrid(bool on);
     void setMarks(QImage mask,QByteArray flags={});
+    QList<QPair<QRect,QString>> fishingLabels;
     bool inBounds(QPoint cell) const;
 
 signals:

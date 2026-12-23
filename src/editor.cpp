@@ -644,7 +644,7 @@ QWidget *Editor::middle()
     auto modes=overlayBar;
     overlay=new QButtonGroup(this);
     overlay->setObjectName("overlay");
-    const QStringList overlays{"No overlay","Collision","Events","Water","All"};
+    const QStringList overlays{"No overlay","Collision","Events","Water","All","Fishing areas"};
     for (int i=0;i<overlays.size();++i) {
         auto mode=button(overlays[i],"overlay"+number(i));
         mode->setCheckable(true);
@@ -2168,6 +2168,22 @@ void Editor::updateMarks()
 {
     const auto &m = displayed();
     const int mode=overlay->checkedId();
+    canvas->fishingLabels.clear();
+    if (mode==5) {
+        QImage image(m.width,m.height,QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        const auto location=project.locationForLayout(m.name);
+        for (auto it=project.fishing.cend();it!=project.fishing.cbegin();) {
+            --it;
+            if (it->map!=location) continue;
+            painter.fillRect(it->bounds,QColor::fromHsv((it.key()%360*137+180)%360,190,215,130));
+            canvas->fishingLabels.append({it->bounds,QString::number(it.key())+" · "+it->area.mid(13)});
+        }
+        painter.end();
+        canvas->setMarks(image);
+        return;
+    }
     if (m.grid.isEmpty() || mode==0) {canvas->setMarks({});return;}
     QImage mask(m.width,m.height,QImage::Format_ARGB32);
     mask.fill(Qt::transparent);

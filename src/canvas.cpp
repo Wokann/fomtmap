@@ -88,6 +88,15 @@ void Canvas::paintEvent(QPaintEvent *e)
     if (!marks.isNull())
         painter.drawImage(rect(), marks);
     const int s = pitch();
+    for (const auto &label:fishingLabels) {
+        const QRect area(label.first.topLeft()*s,label.first.size()*s);
+        painter.setPen(QPen(Qt::white,2));
+        painter.drawRect(area.adjusted(1,1,-1,-1));
+        auto box=painter.fontMetrics().boundingRect(label.second).adjusted(-4,-2,4,2);
+        box.moveTopLeft(area.topLeft());
+        painter.fillRect(box,QColor(10,42,62,210));
+        painter.drawText(box,Qt::AlignCenter,label.second);
+    }
     if (grid) {
         painter.setPen(QColor(20, 35, 38, 63));
         QRect r = e->rect();

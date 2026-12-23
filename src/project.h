@@ -52,6 +52,10 @@ public:
     QStringList names;
     MapSources mapSources;
     QMap<QString,NpcSchedule> schedules;
+    struct Fishing { QString map,area,file; QRect bounds; QByteArray original; };
+    QMap<int,Fishing> fishing;
+    QStringList fishingAreas;
+    void editFishing(int id,QString area,QRect bounds);
     Layout map;
     struct Door {
         QString id, file, layout, winterLayout;

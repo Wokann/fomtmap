@@ -410,7 +410,41 @@ void Project::indexScripts(const QStringList &terrainSymbols)
     // Native code also binds scripts to map patches, mine cells and fishing areas.
     const QDir src(root+"/src");
     QMultiHash<QString,QString> areas;
-    if (src.exists("fishing_area.cc")) {
+    if (QFileInfo::exists(root+"/include/fishing_area.hh")) {
+        const auto header=QString::fromUtf8(read(resolve(root,"include/fishing_area.hh")));
+        const QRegularExpression token(R"((?m)^\s*(FISHING_AREA_\w+)\s*[,=])");
+        for (auto it=token.globalMatch(header);it.hasNext();) {
+            const auto name=it.next().captured(1);
+            if (name!="FISHING_AREA_COUNT" && name!="FISHING_AREA_NONE") fishingAreas<<name;
+        }
+    }
+    for (auto it=mapSources.locationPaths.cbegin();it!=mapSources.locationPaths.cend();++it) {
+        const auto path=QFileInfo(it.value()).path()+"/fishing.json";
+        if (!QFileInfo::exists(root+'/'+path)) continue;
+        const auto raw=read(resolve(root,path));
+        const auto doc=QJsonDocument::fromJson(raw);
+        const auto entries=doc.object();
+        if (!doc.isObject() || QString::fromUtf8(raw).count(QRegularExpression(R"re("\d+"\s*:)re"))!=entries.size())
+            fail(path+" duplicate or invalid keys");
+        for (const auto &key:entries.keys()) {
+            const int id=key.toInt();
+            const auto row=entries[key].toObject();
+            const auto a=row["boundsTiles"].toArray();
+            const auto area=row["area"].toString();
+            if (id<0 || key!=QString::number(id) || fishing.contains(id) || !fishingAreas.contains(area) ||
+                a.size()!=4) fail(path+" invalid fishing area "+key);
+            const int x=a.at(0).toInt(-1),y=a.at(1).toInt(-1),r=a.at(2).toInt(-1),b=a.at(3).toInt(-1);
+            if (x<0 || y<0 || r<x || b<y || r>65535 || b>65535) fail(path+" invalid bounds "+key);
+            for (auto name:{mapSources.regular.value(it.key()),mapSources.winter.value(it.key())}) {
+                if (name.isEmpty()) continue;
+                const auto &m=definitions.constFind(name)->layout;
+                if (r>=m.width || b>=m.height) fail(path+" outside "+name);
+            }
+            fishing.insert(id,{it.key(),area,path,QRect(QPoint(x,y),QPoint(r,b)),raw});
+            areas.insert(area,layoutForMap(it.key()));
+        }
+    }
+    if (fishing.isEmpty() && src.exists("fishing_area.cc")) {
         auto body=uncomment(QString::fromUtf8(read(resolve(root,"src/fishing_area.cc"))));
         const QRegularExpression area(R"(\{\s*(MAP_\w+),[^{}]+?\b(FISHING_AREA_\w+)\s*\})");
         for (auto i=area.globalMatch(body);i.hasNext();) {

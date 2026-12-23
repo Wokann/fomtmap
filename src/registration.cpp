@@ -192,6 +192,30 @@ void Project::flipSceneCell(QString placement,QString symbol,int z,QPoint cell,b
     reject("Unknown scene: "+placement);
 }
 
+void Project::editFishing(int id,QString area,QRect bounds)
+{
+    auto row=fishing.value(id);
+    if (row.file.isEmpty() || !fishingAreas.contains(area) || !bounds.isValid() ||
+        row.map!=locationForLayout(map.name) || !QRect(0,0,map.width,map.height).contains(bounds))
+        reject("Invalid fishing rectangle");
+    Changes edits(root);
+    auto &raw=edits.edit(row.file);
+    if (raw!=row.original || mapSources.locationBytes.value(row.map)!=bytes(root+'/'+mapSources.locationPaths.value(row.map)))
+        reject("Changed on disk: "+row.file);
+    const auto text=QString::fromUtf8(raw);
+    const auto match=QRegularExpression("\""+QString::number(id)+R"("\s*:\s*\{([^{}]+)\})").match(text);
+    if (!match.hasMatch()) reject(row.file);
+    auto body=match.captured(1);
+    body.replace("\""+row.area+"\"","\""+area+"\"");
+    if (bounds!=row.bounds) body.replace(QRegularExpression(R"(\[[^\]]+\])"),
+        QString("[%1, %2, %3, %4]").arg(bounds.left()).arg(bounds.top()).arg(bounds.right()).arg(bounds.bottom()));
+    raw=QString(text).replace(match.capturedStart(1),match.capturedLength(1),body).toUtf8();
+    edits.apply(*this,map.name,[&](const Project &next){
+        const auto result=next.fishing.value(id);
+        if (result.bounds!=bounds || result.area!=area || result.map!=row.map) reject(row.file);
+    });
+}
+
 void Project::moveScene(const QString &id,QPoint origin)
 {
     const auto file=placementFiles.value(id);

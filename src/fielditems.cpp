@@ -224,6 +224,48 @@ void Editor::rebuildFields()
 void Editor::fieldMenu(QPoint pixel)
 {
     const QPoint cell(pixel.x()/8,pixel.y()/8);
+    if (overlay->checkedId()==5) {
+        QDialog dlg(this);
+        dlg.setWindowTitle(t("Fishing areas"));
+        QFormLayout form(&dlg);
+        QComboBox regions,area;
+        area.addItems(project.fishingAreas);
+        int hit=-1;
+        for (auto it=project.fishing.cbegin();it!=project.fishing.cend();++it) {
+            if (it->map!=project.locationForLayout(project.map.name)) continue;
+            if (hit<0 && it->bounds.contains(cell)) hit=regions.count();
+            regions.addItem(QString::number(it.key())+" · "+it->area,it.key());
+        }
+        if (!regions.count()) return;
+        regions.setCurrentIndex(qMax(hit,0));
+        form.addRow(t("Fishing areas"),&regions);
+        form.addRow(&area);
+        QSpinBox x,y,r,b;
+        for (auto spin:{&x,&r}) spin->setRange(0,project.map.width-1);
+        for (auto spin:{&y,&b}) spin->setRange(0,project.map.height-1);
+        form.addRow("X1",&x);
+        form.addRow("Y1",&y);
+        form.addRow("X2",&r);
+        form.addRow("Y2",&b);
+        auto fill=[&]{
+            const auto f=project.fishing.value(regions.currentData().toInt());
+            area.setCurrentText(f.area);
+            x.setValue(f.bounds.left()); y.setValue(f.bounds.top());
+            r.setValue(f.bounds.right()); b.setValue(f.bounds.bottom());
+        };
+        connect(&regions,&QComboBox::currentIndexChanged,&dlg,fill);
+        fill();
+        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        form.addRow(&buttons);
+        connect(&buttons,&QDialogButtonBox::rejected,&dlg,&QDialog::reject);
+        connect(&buttons,&QDialogButtonBox::accepted,&dlg,&QDialog::accept);
+        if (!saveButton->isEnabled() && dlg.exec()) try {
+            project.editFishing(regions.currentData().toInt(),area.currentText(),
+                                QRect(QPoint(x.value(),y.value()),QPoint(r.value(),b.value())));
+            rescan();
+        } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+        return;
+    }
     auto pick=[this,cell]{emit canvas->picked(QRect(cell,QSize(1,1)));};
     if (!showItems->isChecked() || (fields.fixedSlots()?!fields.maps().contains(npcMap):
         (FieldTable::kinds(npcMap,0).isEmpty() && npcMap!="MAP_FARM"))) {
