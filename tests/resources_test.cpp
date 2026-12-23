@@ -1,4 +1,5 @@
 #include "project.h"
+#include "preferences.h"
 #include "scenes.h"
 #include <QCoreApplication>
 #include "scriptformat.h"
@@ -24,6 +25,7 @@ static void exercise(const Project &game,const QString &base)
     QTemporaryDir tmp(base+"/sources-XXXXXX");
     check(tmp.isValid(),base);
     const auto root=tmp.path();
+    settingsFile=tmp.filePath("settings.ini");
     auto copy=[&](QString path) {
         const auto to=tmp.filePath(path);
         check(QDir().mkpath(QFileInfo(to).absolutePath()) && QFile::copy(game.root+'/'+path,to),path);
@@ -106,6 +108,9 @@ static void exercise(const Project &game,const QString &base)
     check(p.names==names,"Enum ordering");
     p.load("farm");
     p.duplicateLayout("second_test");
+    check(read("src/registry.cc").contains("gMapSecondTestTilemapLayer0Lz") &&
+          read("include/map_terrain.hh").contains("gMapSecondTestTerrainAttributes") &&
+          !read("src/registry.cc").contains("fomtmap second_test"),"Native layout symbols");
     const auto width=p.map.width;
     p.extendLayout(width+2,p.map.height+2);
     check(p.map.width==width+2,"JSON resize");

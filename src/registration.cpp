@@ -312,15 +312,41 @@ QByteArray marker(const QString &name,bool make)
 {
     return (make?"# ":"// ")+QByteArray("fomtmap ")+name.toLatin1()+" ";
 }
-void insert(QByteArray &file,const QString &name,const QByteArray &where,QByteArray body,bool make=false)
+QString registrationKey(const QString &root,const QString &name)
+{
+    return "registrations/"+checksum((root+'\n'+name).toUtf8());
+}
+
+QByteArray symbolStem(const QString &name)
+{
+    QByteArray stem="gMap";
+    for (auto part:name.split('_')) {
+        part[0]=part[0].toUpper();
+        stem+=part.toLatin1();
+    }
+    return stem;
+}
+
+QString registrationHash(QByteArray line)
+{
+    // Width changes after a legitimate resize. Hash the rest of the line.
+    if (line.endsWith('\r')) line.chop(1);
+    if (line.startsWith("extern u8 const ") && line.contains("TerrainGrid[][")) {
+        static const QRegularExpression width(R"(\[\d+\];$)");
+        line=QString::fromLatin1(line).replace(width,"[];").toLatin1();
+    }
+    return QString::fromLatin1(checksum(line));
+}
+
+void insert(QByteArray &file,QStringList &receipt,const QByteArray &where,QByteArray body)
 {
     const auto pos=where.isEmpty()?file.size():file.indexOf(where);
     if (where.isEmpty() && !file.endsWith('\n')) reject("Expected a final newline before registration");
     if (pos<0 || (!where.isEmpty() && file.count(where)!=1)) reject("Missing or ambiguous: "+where);
-    const auto mark=marker(name,make);
     body.replace("\r\n","\n");
-    auto part=mark+checksum(body)+"\n"+body+mark+"end\n";
-    file.insert(pos,part.replace("\n",newline(file)));
+    for (const auto &line:body.split('\n'))
+        if (!line.isEmpty()) receipt<<registrationHash(line);
+    file.insert(pos,body.replace("\n",newline(file)));
 }
 }
 
@@ -684,7 +710,8 @@ void Project::duplicateLayout(const QString &name)
         name.size()>40 || names.contains(name) || name=="count") reject("Invalid layout name: "+name);
     Changes changes(root);
     const auto data="data/maps/"+name, graphics="graphics/maps/"+name;
-    const auto stem="gFomtmap_"+name.toLatin1()+"_";
+    const auto stem=symbolStem(name);
+    QStringList receipt;
     const auto dataFile=mapSources.layoutFile;
     const auto graphicsFile=definitions.value(map.name).graphicsFile;
     if (!graphicsFile.endsWith(".c") || graphicsFile.contains(QRegularExpression(R"(\.(jp|us|eu|de)\.c$)")))
@@ -694,7 +721,7 @@ void Project::duplicateLayout(const QString &name)
     auto &images=changes.edit(graphicsFile);
     auto &rules=changes.edit(rulesFile);
     const auto id="MAP_DATA_"+name.toUpper().toLatin1();
-    if (ids.contains(id+",") || ids.contains(id+" ") || images.contains(stem)) reject(name);
+    if (ids.contains(id+",") || ids.contains(id+" ") || images.contains(stem+"TilemapLayer") || maps.contains(stem+"TerrainGrid")) reject(name);
     const bool json=!mapSources.registry.isEmpty();
     const auto file=mapSources.layoutPaths.value(map.name);
     if (QFileInfo(root+'/'+file).canonicalFilePath()!=root+'/'+file) reject(file);
@@ -718,8 +745,8 @@ void Project::duplicateLayout(const QString &name)
     for (int i=0;i<3;++i) {
         const auto layer=map.layers.at(i);
         if (layer.isEmpty()) continue;
-        const auto symbol=stem+"Layer"+QByteArray::number(i)+"Lz";
-        const auto path=graphics+"/layer_"+QString::number(i)+".map";
+        const auto symbol=stem+"TilemapLayer"+QByteArray::number(i)+"Lz";
+        const auto path=graphics+"/"+name+"_layer_"+QString::number(i)+".map";
         substitute(3+i,symbol);
         changes.create(path,bytes(root+'/'+layer));
         declarations+="extern u8 const "+symbol+"[];\n";
@@ -737,7 +764,7 @@ void Project::duplicateLayout(const QString &name)
         auto body=bytes(root+'/'+map.terrain);
         if (body.count("FieldRenderTileAttributes const ")!=1 || body.count("u8 const ")!=1)
             reject("Expected one terrain grid");
-        const auto attrs=stem+"Attributes",grid=stem+"Grid";
+        const auto attrs=stem+"TerrainAttributes",grid=stem+"TerrainGrid";
         body.replace(fields[6].toLatin1(),attrs);
         body.replace(fields[7].toLatin1(),grid);
         substitute(6,attrs);
@@ -746,18 +773,13 @@ void Project::duplicateLayout(const QString &name)
         const auto decl="extern FieldRenderTileAttributes const "+attrs+"[];\nextern u8 const "+grid+
             "[]["+QByteArray::number(map.width)+"];\n";
         auto &terrain=changes.edit(mapSources.terrainOwners.value(map.terrain));
-        if (json) {
-            auto &header=changes.edit("include/map_terrain.hh");
-            const auto end=header.lastIndexOf('}');
-            if (end<0) reject("Missing extern block in map_terrain.hh");
-            insert(header,name,header.mid(end),decl);
-            insert(terrain,name,{},"#include \""+data.toLatin1()+"/terrain.inc\"\n");
-        } else {
-            declarations+=decl;
-            insert(terrain,name,{},"extern \"C\" {\n"+decl+"#include \""+data.toLatin1()+"/terrain.inc\"\n}\n");
-        }
+        auto &header=changes.edit("include/map_terrain.hh");
+        const auto end=header.lastIndexOf('}');
+        if (end<0) reject("Missing extern block in map_terrain.hh");
+        insert(header,receipt,header.mid(end),decl);
+        insert(terrain,receipt,{},"#include \""+data.toLatin1()+"/terrain.inc\"\n");
     }
-    insert(maps,name,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
+    insert(maps,receipt,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
     if (json) {
         changes.create(data+"/layout.json",QJsonDocument(obj).toJson());
         auto &registry=changes.edit(mapSources.registry);
@@ -773,11 +795,11 @@ void Project::duplicateLayout(const QString &name)
         const int close=maps.indexOf("};",maps.indexOf(last));
         if (!maps.contains(last) || close<0) reject(dataFile);
         auto tail=maps.mid(close);
-        insert(maps,name,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
+        insert(maps,receipt,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
     }
-    insert(ids,name,"    MAP_DATA_COUNT,","    "+id+" = "+QByteArray::number(names.size())+",\n");
-    insert(images,name,{},resources);
-    insert(rules,name,"%.lz: % $(FOMT_LZ_TOOL)",codecs,true);
+    insert(ids,receipt,"    MAP_DATA_COUNT,","    "+id+" = "+QByteArray::number(names.size())+",\n");
+    insert(images,receipt,{},resources);
+    insert(rules,receipt,"%.lz: % $(FOMT_LZ_TOOL)",codecs);
     QStringList created;
     try {
         for (const auto &dir:{data,graphics}) {
@@ -786,6 +808,7 @@ void Project::duplicateLayout(const QString &name)
             created<<dir;
         }
         changes.apply(*this,name);
+        editorSettings().setValue(registrationKey(root,name),receipt);
     } catch (...) {
         for (const auto &dir:created) QDir(root).rmdir(dir);
         throw;
@@ -801,13 +824,35 @@ void Project::removeLayout()
     const auto dataFile=mapSources.layoutFile;
     QStringList files={dataFile,enumFile,definitions.value(name).graphicsFile,rulesFile};
     const bool json=!mapSources.registry.isEmpty();
+    auto receipt=editorSettings().value(registrationKey(root,name)).toStringList();
+    const bool native=!receipt.isEmpty();
     if (!map.terrain.isEmpty()) {
         files<<mapSources.terrainOwners.value(map.terrain);
-        if (json) files<<"include/map_terrain.hh";
+        if (json || native) files<<"include/map_terrain.hh";
     }
     QRegularExpression ref("\\bMAP_DATA_"+name.toUpper()+"\\b|\\bgFomtmap_"+name+"_|(?:data|graphics)/maps/"+name+"/");
+    ref.setPattern(ref.pattern()+"|\\b"+QString::fromLatin1(symbolStem(name))+
+                   "(?:TerrainGrid|TerrainAttributes|TilemapLayer\\d+Lz)\\b");
     for (const auto &file:files) {
         auto &body=changes.edit(file);
+        if (native) {
+            const auto lines=body.split('\n');
+            QByteArray kept;
+            int removed=0;
+            for (int i=0;i<lines.size();++i) {
+                const auto &line=lines[i];
+                if (ref.match(QString::fromUtf8(line)).hasMatch()) {
+                    if (!receipt.removeOne(registrationHash(line))) reject("Changed or referenced: "+file);
+                    ++removed;
+                } else {
+                    kept+=line;
+                    if (i+1<lines.size()) kept+='\n';
+                }
+            }
+            if (!removed) reject("Missing registration: "+file);
+            body=kept;
+            continue;
+        }
         const auto mark=marker(name,file==rulesFile);
         for (int n=file==dataFile && !json?2:1;n;--n) {
             const auto start=body.indexOf(mark);
@@ -821,6 +866,7 @@ void Project::removeLayout()
         }
         if (ref.match(QString::fromUtf8(body)).hasMatch()) reject("Still referenced: "+file);
     }
+    if (!receipt.isEmpty()) reject("Incomplete registration: "+name);
     if (json) {
         auto &registry=changes.edit(mapSources.registry);
         auto index=QJsonDocument::fromJson(registry).object();
@@ -834,4 +880,5 @@ void Project::removeLayout()
     auto refs=references(root,ref,files);
     if (!refs.isEmpty()) reject("Referenced by:\n"+refs.join('\n'));
     changes.apply(*this,names.at(names.size()-2));
+    editorSettings().remove(registrationKey(root,name));
 }
