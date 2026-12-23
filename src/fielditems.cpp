@@ -149,6 +149,12 @@ QWidget *Editor::fieldPanel()
     fieldList->setRootIsDecorated(false);
     fieldList->setIconSize({28,24});
     box->addWidget(fieldList,1);
+    auto manager=button("Field item slots","fieldManager");
+    box->addWidget(manager);
+    connect(manager,&QPushButton::clicked,this,[this]{
+        auto item=fieldList->currentItem();
+        manageFields(item?item->data(0,Slot).toString():QString());
+    });
     fieldInfo=label("");
     fieldInfo->setObjectName("fieldInfo");
     fieldInfo->setWordWrap(true);
@@ -198,6 +204,7 @@ void Editor::connectFieldTools()
 void Editor::loadFieldItems()
 {
     originalFields=fields=FieldTable::read(project.root);
+    findChild<QPushButton*>("fieldManager")->setEnabled(fields.valid && fields.fixedSlots());
     rebuildFields();
 }
 
@@ -218,7 +225,8 @@ void Editor::fieldMenu(QPoint pixel)
 {
     const QPoint cell(pixel.x()/8,pixel.y()/8);
     auto pick=[this,cell]{emit canvas->picked(QRect(cell,QSize(1,1)));};
-    if (!showItems->isChecked() || (FieldTable::kinds(npcMap,0).isEmpty() && npcMap!="MAP_FARM")) {
+    if (!showItems->isChecked() || (fields.fixedSlots()?!fields.maps().contains(npcMap):
+        (FieldTable::kinds(npcMap,0).isEmpty() && npcMap!="MAP_FARM"))) {
         pick();
         return;
     }
@@ -227,20 +235,23 @@ void Editor::fieldMenu(QPoint pixel)
     menu->setAttribute(Qt::WA_DeleteOnClose);
     if (!fields.valid) menu->addAction(t("Unsupported field item table"))->setEnabled(false);
     else {
-        if (fields.fixedSlots()) menu->addAction(t("Fixed save slots"))->setEnabled(false);
+        if (fields.fixedSlots()) menu->addAction(t("Add field item"),this,[this,cell]{manageFields({},cell*8);});
         else menu->addAction(t("Add field item"),this,[this,cell]{addField(cell*8);});
         for (const auto &marker:canvas->fieldMarkers()) if (marker.hit(pixel)) {
             const auto item=fieldList->topLevelItem(marker.row);
             const auto slot=item->data(0,Slot).toString();
             const int season=item->data(0,Season).toInt();
             if (fields.fixedSlots()) {
-                const auto kind=item->data(0,Kind).toString();
-                const auto pos=item->data(0,Area).toRect().topLeft();
-                if (season!=4 && kind!="APPLE")
-                    menu->addAction(t("Change item")+" · "+item->text(0),this,[this,slot,season,pos,kind]{
-                        addField(pos,slot,season,kind);
-                    });
-                else menu->addAction(slot+" · "+t("Move only"))->setEnabled(false);
+                menu->addAction(t("Change item")+" · "+item->text(0),this,[this,slot]{manageFields(slot);});
+                auto clear=menu->addAction(t("Delete item")+" · "+item->text(0),this,[this,slot]{
+                    auto next=fields;
+                    const auto error=next.assign(slot,{},{},{});
+                    if (!error.isEmpty()) { showError(t(error)); return; }
+                    if (QMessageBox::question(this,t("Delete item"),slot+"\n"+t("Release this slot?"),
+                        QMessageBox::Yes|QMessageBox::No,QMessageBox::No)==QMessageBox::Yes) applyFields(next);
+                });
+                clear->setEnabled(fields.supportsEmpty);
+                if (!fields.supportsEmpty) clear->setToolTip(t("Compiler lacks empty slot support"));
             } else menu->addAction(t("Delete item")+" · "+item->text(0),this,[this,slot,season]{
                 changeField(slot,{},season,{});
             });
@@ -249,6 +260,152 @@ void Editor::fieldMenu(QPoint pixel)
     menu->addSeparator();
     menu->addAction(t("Pick"),this,pick);
     menu->popup(canvas->mapToGlobal(pixel*canvas->scale()));
+}
+
+void Editor::manageFields(QString slot,QPoint target)
+{
+    if (!fields.fixedSlots()) return;
+    const bool adding=target.x()>=0;
+    QDialog dialog(this);
+    dialog.setObjectName("fieldSlots");
+    dialog.setWindowTitle(t("Field item slots"));
+    dialog.resize(870,560);
+    QVBoxLayout box(&dialog);
+    QComboBox group,filter,map,kind;
+    kind.setObjectName("slotKind");
+    map.setObjectName("slotMap");
+    if (!adding) group.addItem(t("All seasons"),-1);
+    for (int s=0;s<5;++s) group.addItem(gameNames.season(s,t),s);
+    if (adding) group.setCurrentIndex(group.findData(fieldSeason()));
+    filter.addItem(t("All maps"),QString());
+    for (const auto &id:fields.maps()) {
+        const auto label=gameNames.layout(project.layoutForMap(id,false),t)+" · "+id;
+        filter.addItem(label,id);
+        map.addItem(label,id);
+    }
+    QHBoxLayout filters;
+    filters.addWidget(&group);
+    filters.addWidget(&filter,1);
+    box.addLayout(&filters);
+    QTreeWidget list;
+    list.setObjectName("slotList");
+    list.setRootIsDecorated(false);
+    list.setHeaderLabels({t("Save slot"),t("Season"),t("Items"),t("Map"),"X","Y"});
+    list.header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+    list.header()->setStretchLastSection(false);
+    list.header()->setSectionResizeMode(3,QHeaderView::Stretch);
+    box.addWidget(&list,1);
+    QLabel note,info;
+    info.setWordWrap(true);
+    box.addWidget(&note);
+    box.addWidget(&info);
+    QSpinBox x,y;
+    for (auto spin:{&x,&y}) spin->setRange(0,32767);
+    x.setPrefix("X ");
+    y.setPrefix("Y ");
+    QHBoxLayout edit;
+    edit.addWidget(&kind);
+    edit.addWidget(&map,1);
+    edit.addWidget(&x);
+    edit.addWidget(&y);
+    box.addLayout(&edit);
+    QDialogButtonBox buttons(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);
+    auto ok=buttons.button(QDialogButtonBox::Ok);
+    auto locate=buttons.addButton(t("Locate"),QDialogButtonBox::ActionRole);
+    auto clear=buttons.addButton(t("Delete item"),QDialogButtonBox::ActionRole);
+    box.addWidget(&buttons);
+    auto describe=[&](const FieldTable::Row &r){
+        return r.kind.isEmpty()?t("Empty slot"):gameNames.item(r.kind,t)+" · "+r.map+
+            QString(" (%1, %2)").arg(r.area.x()).arg(r.area.y());
+    };
+    int selected=-1;
+    auto select=[&]{
+        selected=list.currentItem()?list.currentItem()->data(0,Qt::UserRole).toInt():-1;
+        for (auto b:{ok,locate,clear}) b->setEnabled(false);
+        info.clear();
+        kind.clear();
+        if (selected<0) return;
+        const auto &row=fields.rows.at(selected);
+        const auto id=row.slot;
+        auto text=fields.site(id);
+        if (row.season==4) {
+            const int n=id.section('_',-1).toInt();
+            text+="\n"+(n<15?t("Durability %1").arg(n<13?6:1):t("No durability"))+" · "+t("Slot rules stay fixed");
+        }
+        if (fields.options(id)==QStringList{"APPLE"}) text+="\n"+t("Reserved for fall apples");
+        info.setText(text);
+        for (const auto &option:fields.options(id)) kind.addItem(gameNames.item(option,t),option);
+        kind.setCurrentIndex(qMax(0,kind.findData(row.kind)));
+        const auto pos=adding?target:row.area.topLeft();
+        x.setValue(pos.x());
+        y.setValue(pos.y());
+        map.setCurrentIndex(map.findData(adding || row.kind.isEmpty()?npcMap:row.map));
+        locate->setEnabled(!row.kind.isEmpty());
+        clear->setEnabled(!adding && !row.kind.isEmpty() && fields.supportsEmpty);
+        if (!fields.supportsEmpty) clear->setToolTip(t("Compiler lacks empty slot support"));
+        ok->setEnabled(true);
+    };
+    auto fill=[&]{
+        QSignalBlocker guard(list);
+        list.clear();
+        QTreeWidgetItem *preferred=nullptr;
+        for (int i=0;i<fields.rows.size();++i) {
+            const auto &r=fields.rows.at(i);
+            if ((group.currentData().toInt()>=0 && r.season!=group.currentData().toInt()) ||
+                (filter.currentIndex()>0 && r.map!=filter.currentData().toString())) continue;
+            const bool empty=r.kind.isEmpty();
+            auto item=new QTreeWidgetItem(&list,{r.slot,gameNames.season(r.season,t),
+                empty?t("Empty slot"):gameNames.item(r.kind,t),r.map,
+                empty?QString():QString::number(r.area.x()),empty?QString():QString::number(r.area.y())});
+            item->setData(0,Qt::UserRole,i);
+            if (adding?(!preferred && empty):r.slot==slot) preferred=item;
+        }
+        if (!adding && !preferred) preferred=list.topLevelItem(0);
+        note.setText(adding && !preferred?t("No empty slot. Select an item to replace."):t("Slot rules stay fixed"));
+        list.setCurrentItem(preferred);
+        if (preferred) list.scrollToItem(preferred);
+        select();
+    };
+    connect(&group,&QComboBox::currentIndexChanged,&dialog,fill);
+    connect(&filter,&QComboBox::currentIndexChanged,&dialog,fill);
+    connect(&list,&QTreeWidget::currentItemChanged,&dialog,select);
+    connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    auto apply=[&](bool remove){
+        if (selected<0) return;
+        const auto row=fields.rows.at(selected);
+        auto next=fields;
+        const auto error=next.assign(row.slot,map.currentData().toString(),remove?QString():kind.currentData().toString(),
+                                     {x.value(),y.value()});
+        if (!error.isEmpty()) { QMessageBox::warning(&dialog,dialog.windowTitle(),t(error)); return; }
+        if (next.changes(fields) && !row.kind.isEmpty() && (adding || remove || row.map!=next.rows[selected].map)) {
+            const auto message=row.slot+"\n"+describe(row)+"\n→ "+describe(next.rows[selected])+"\n"+t("Slot rules stay fixed");
+            if (QMessageBox::question(&dialog,remove?t("Delete item"):t("Replace slot?"),message,
+                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No)!=QMessageBox::Yes) return;
+        }
+        if (next.changes(fields)) applyFields(next);
+        dialog.accept();
+    };
+    connect(ok,&QPushButton::clicked,&dialog,[&]{apply(false);});
+    connect(clear,&QPushButton::clicked,&dialog,[&]{apply(true);});
+    connect(locate,&QPushButton::clicked,&dialog,[&]{dialog.done(2);});
+    fill();
+    if (dialog.exec()!=2 || selected<0) return;
+    const auto row=fields.rows.at(selected);
+    if (row.season<4 && fieldSeason()!=row.season) {
+        findChild<QPushButton*>("season"+seasons[row.season])->click();
+        if (fieldSeason()!=row.season) return;
+    }
+    const auto layout=project.layoutForMap(row.map,fieldSeason()==3);
+    if (layout.isEmpty() || (layout!=project.map.name && !navigate(layout))) return;
+    findChild<QTabWidget*>("catalog")->setCurrentIndex(3);
+    showItems->setChecked(true);
+    search->clear();
+    for (int i=0;i<fieldList->topLevelItemCount();++i) {
+        auto item=fieldList->topLevelItem(i);
+        if (item->data(0,Slot).toString()==row.slot) fieldList->setCurrentItem(item);
+    }
+    const auto point=row.area.center()*canvas->scale();
+    view->ensureVisible(point.x(),point.y(),view->viewport()->width()/2,view->viewport()->height()/2);
 }
 
 void Editor::addField(QPoint pos,QString existing,int group,QString current)

@@ -1,4 +1,13 @@
 {
+  "Field item slots": "Field item slots",
+  "All maps": "All maps",
+  "Empty slot": "Empty slot",
+  "Save slot": "Save slot",
+  "Release this slot?": "Release this slot?",
+  "Compiler lacks empty slot support": "Compiler lacks empty slot support",
+  "Slot rules stay fixed": "Slot rules stay fixed",
+  "No empty slot. Select an item to replace.": "No empty slot. Select an item to replace.",
+  "Replace slot?": "Replace slot?",
   "Edit schedule": "Edit schedule",
   "All regions": "All regions",
   "Edit scene terrain": "Edit scene terrain",

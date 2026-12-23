@@ -974,6 +974,7 @@ private slots:
         copy("text/zh-cn/localization.mk");
         for (QString region:{"jp","us","eu","de","zh-cn"}) QVERIFY(QDir().mkpath(tmp.filePath("text/"+region+"/script")));
         copy("src/field_item_records.c");
+        if (QFileInfo::exists(game+"/tools/mapcompiler/mapcompiler.cpp")) copy("tools/mapcompiler/mapcompiler.cpp");
         copy("include/field_item_records.h");
         copy("include/map_terrain.hh");
         {
@@ -1056,18 +1057,31 @@ private slots:
             QCOMPARE(FieldTable::read(tmp.path()).rows[0].area.topLeft(),QPoint(32,32));
             QTest::mouseClick(canvas,Qt::RightButton,{},QPoint(34,34)*z);
             auto menu=ui.findChild<QMenu*>("fieldMenu");
-            QVERIFY(menu && menu->actions().size()==4);
+            QVERIFY(menu && menu->actions().size()==(initial.fixedSlots()?5:4));
             menu->hide();
             if (!initial.fixedSlots()) {
                 menu->actions()[1]->trigger();
                 save->click();
                 QCOMPARE(FieldTable::read(tmp.path()).rows[0].map,"MAP_NONE");
-            } else QVERIFY(!menu->actions()[0]->isEnabled());
+            } else {
+                QCOMPARE(menu->actions()[2]->isEnabled(),initial.supportsEmpty);
+                QTimer::singleShot(0,[]{
+                    auto dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                    if (!dlg) return;
+                    auto list=dlg->findChild<QTreeWidget*>("slotList");
+                    if (list && list->topLevelItemCount()==26 && !list->currentItem()) dlg->accept();
+                    else dlg->reject();
+                });
+                menu->actions()[0]->trigger();
+                QVERIFY(!save->isEnabled());
+            }
             const bool fixed=initial.fixedSlots();
             QTimer::singleShot(0,[fixed]{
                 if (auto dlg=qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
                     auto boxes=dlg->findChildren<QComboBox*>();
-                    boxes[1]->setCurrentIndex(boxes[1]->findData(fixed?"BLUE_GRASS":"MOON_DROP"));
+                    auto box=fixed?dlg->findChild<QComboBox*>("slotKind"):boxes[1];
+                    if (!box) { dlg->reject(); return; }
+                    box->setCurrentIndex(box->findData(fixed?"BLUE_GRASS":"MOON_DROP"));
                     dlg->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Ok)->click();
                     if (dlg->isVisible()) dlg->reject();
                 }

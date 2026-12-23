@@ -2350,6 +2350,11 @@ void Editor::changeField(QString slot,QString kind,int season,QPoint pos)
     auto next=fields;
     const auto error=next.change(slot,npcMap,kind,season,pos,QSize(project.map.width,project.map.height)*8);
     if (!error.isEmpty()) { status->setText(t(error)); return; }
+    applyFields(next);
+}
+
+void Editor::applyFields(const FieldTable &next)
+{
     edits.push(new FieldStroke([this,prior=fields,next](bool redo){
         fields=redo?next:prior;
         rebuildFields();

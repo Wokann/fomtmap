@@ -1,4 +1,13 @@
 {
+  "Field item slots": "Objekte aller Karten",
+  "All maps": "Alle Karten",
+  "Empty slot": "Freier Platz",
+  "Save slot": "Speicherplatz",
+  "Release this slot?": "Platz freigeben?",
+  "Compiler lacks empty slot support": "Compiler unterstützt keine leeren Plätze",
+  "Slot rules stay fixed": "Speicherplatz und Spielregeln bleiben gleich",
+  "No empty slot. Select an item to replace.": "Kein Platz frei. Objekt zum Ersetzen auswählen.",
+  "Replace slot?": "Platz ersetzen?",
   "Edit schedule": "Tagesplan bearbeiten",
   "All regions": "Alle Regionen",
   "Edit scene terrain": "Szenengelände bearbeiten",

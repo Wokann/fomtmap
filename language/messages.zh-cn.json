@@ -1,4 +1,13 @@
 {
+  "Field item slots": "全局场地物品管理",
+  "All maps": "全部地图",
+  "Empty slot": "空槽",
+  "Save slot": "存档槽位",
+  "Release this slot?": "释放此槽位？",
+  "Compiler lacks empty slot support": "当前地图编译器不支持空槽",
+  "Slot rules stay fixed": "更换物品不会改变存档槽位和原生规则",
+  "No empty slot. Select an item to replace.": "没有空槽，请手动选择要替换的物品。",
+  "Replace slot?": "确认替换槽位？",
   "Edit schedule": "编辑日程",
   "All regions": "全部地区",
   "Edit scene terrain": "编辑场景地形",

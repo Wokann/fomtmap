@@ -96,10 +96,13 @@ void FieldTable::parseLocations(const QString &root)
     const auto layouts=registry["layouts"].toObject();
     const auto locations=registry["locations"].toArray();
     const auto constants=file("include/constants/maps.h");
+    const QString tool="tools/mapcompiler/mapcompiler.cpp";
+    if (QFileInfo::exists(base+tool))
+        supportsEmpty=file(tool).contains(QRegularExpression(R"(0\s*,\s*MAP_NONE\s*,\s*0\s*,\s*0)"));
     QMap<QString,Row> found;
     for (const auto &dir:QDir(base+maps).entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
         const auto path=maps+dir+"/field_items.json";
-        if (!QFileInfo::exists(base+path)) continue;
+        if (!QFileInfo::exists(base+path) && !locations.contains(dir+"/map.json")) continue;
         require(locations.contains(dir+"/map.json"),path);
         const auto location=json(maps+dir+"/map.json");
         const auto map=location["map"].toString();
@@ -114,6 +117,11 @@ void FieldTable::parseLocations(const QString &root)
         };
         const auto normal=dimensions("layout");
         const auto winter=location.contains("winter")?dimensions("winter"):normal;
+        require(!destinations.contains(map),path+" "+map);
+        destinations[map]=path;
+        normalSizes[map]=normal;
+        winterSizes[map]=winter;
+        if (!QFileInfo::exists(base+path)) continue;
         const auto data=json(path);
         const auto text=bindings.take(path);
         documents.insert(path,text);
@@ -127,20 +135,25 @@ void FieldTable::parseLocations(const QString &root)
                 const auto where=path+" "+slot;
                 const auto entry=entries[slot].toObject();
                 const int index=slot.section('_',-1).toInt();
-                require(slot==slotName(season,index) && !found.contains(slot) && entry.size()==2,where);
+                require(slot==slotName(season,index) && !found.contains(slot),where);
+                if (entries[slot].isNull()) {
+                    require(supportsEmpty,where+" MAP_NONE");
+                    keys-=2;
+                    paths.insert(slot,path);
+                    found.insert(slot,{slot,{},"MAP_NONE",season,{},0,0});
+                    continue;
+                }
+                require(entry.size()==2,where);
                 const auto item=entry["item"].toString();
                 const auto kind=item.mid(11);
-                require(item=="FIELD_ITEM_"+kind && kinds(map,season).contains(kind) &&
+                require(item=="FIELD_ITEM_"+kind && options(slot).contains(kind) &&
                         header.contains(QRegularExpression("(?m)^\\s*"+item+"\\s*=")),where+" "+item);
-                require((kind=="APPLE")== (season==2 && index>=33),where);
-                if (season==4)
-                    require(index<13?(kind=="STUMP" || kind=="LARGE_STONE"):
-                            index<15?kind=="HUGE_STONE":kind=="BRANCHES",where);
+                if (kind=="APPLE") require(map=="MAP_FARM",where);
                 const auto xy=entry["positionPixels"].toArray();
                 const auto bounds=season==4?normal.boundedTo(winter):season==3?winter:normal;
                 const int x=xy[0].toInt(-1),y=xy[1].toInt(-1);
                 const auto size=sizeOf(kind);
-                require(xy.size()==2 && x>=0 && y>=0 && x<=bounds.width()-size.width() &&
+                require(xy.size()==2 && x>=0 && y>=0 && x<=32767 && y<=32767 && x<=bounds.width()-size.width() &&
                         y<=bounds.height()-size.height(),where+" positionPixels");
                 paths.insert(slot,path);
                 limits.insert(slot,bounds);
@@ -178,6 +191,107 @@ bool FieldTable::replaceItem(const Row &target,const QString &kind,QRect rect)
         return true;
     }
     return false;
+}
+
+QStringList FieldTable::options(const QString &slot) const
+{
+    if (slot.startsWith("FIELD_ITEM_SHARED_")) return {"BRANCHES","STUMP","LARGE_STONE","HUGE_STONE"};
+    if (slot.startsWith("FIELD_ITEM_FALL_") && slot.section('_',-1).toInt()>=33) return {"APPLE"};
+    return kinds("MAP_FOREST",0);
+}
+
+bool FieldTable::transfer(const Row &row,const QString &file,const QString &kind,QPoint pos)
+{
+    const auto old=paths.value(row.slot);
+    const auto group=groups.at(row.season).toLower();
+    auto updated=documents;
+    // Rebuild only the affected group in numeric slot order, keeping unrelated groups verbatim.
+    auto update=[&](QString path,bool insert){
+        auto text=updated.value(path,"{\n}\n");
+        auto obj=QJsonDocument::fromJson(text.toUtf8()).object();
+        auto entries=obj.value(group).toObject();
+        if (insert) {
+            if (kind.isEmpty()) entries[row.slot]=QJsonValue::Null;
+            else entries[row.slot]=QJsonObject{{"item","FIELD_ITEM_"+kind},{"positionPixels",QJsonArray{pos.x(),pos.y()}}};
+        } else entries.remove(row.slot);
+        const QString nl=text.contains("\r\n")?"\r\n":"\n";
+        QStringList lines;
+        for (const auto &key:entries.keys()) {
+            QString line="        \""+key+"\": ";
+            if (entries[key].isNull()) line+="null";
+            else {
+                const auto e=entries[key].toObject();
+                const auto xy=e["positionPixels"].toArray();
+                line+="{"+nl+"            \"item\": \""+e["item"].toString()+"\","+nl+
+                      QString("            \"positionPixels\": [%1, %2]").arg(xy.at(0).toInt()).arg(xy.at(1).toInt())+nl+"        }";
+            }
+            lines<<line;
+        }
+        const QString body=lines.isEmpty()?QString("{}"):"{"+nl+lines.join(","+nl)+nl+"    }";
+        if (obj.contains(group)) {
+            const int start=text.indexOf('{',text.indexOf('"'+group+'"'));
+            if (start<0) return false;
+            int depth=1,end=start+1;
+            while (end<text.size() && depth) {
+                if (text[end]=='{') ++depth;
+                if (text[end]=='}') --depth;
+                ++end;
+            }
+            if (depth) return false;
+            text.replace(start,end-start,body);
+        } else {
+            int at=text.lastIndexOf('}');
+            while (at>0 && text[at-1].isSpace()) --at;
+            text=text.left(at)+(obj.isEmpty()?"":",")+nl+"    \""+group+"\": "+body+nl+"}"+nl;
+        }
+        obj[group]=entries;
+        if (QJsonDocument::fromJson(text.toUtf8()).object()!=obj) return false;
+        updated[path]=text;
+        return true;
+    };
+    if (file!=old && !update(old,false)) return false;
+    if (!update(file,true)) return false;
+    documents=updated;
+    paths[row.slot]=file;
+    return true;
+}
+
+QString FieldTable::assign(QString slot,QString map,QString kind,QPoint pos)
+{
+    const QString invalid="Invalid item position or season";
+    if (!valid || !fixedSlots()) return invalid;
+    for (auto &row:rows) {
+        if (row.slot!=slot) continue;
+        const int season=row.season;
+        const bool clear=kind.isEmpty();
+        if (clear) {
+            if (!supportsEmpty || row.kind.isEmpty()) return "Fixed save slots";
+            map="MAP_NONE";
+        } else {
+            if (!destinations.contains(map) || !options(slot).contains(kind) ||
+                (kind=="APPLE" && map!="MAP_FARM")) return invalid;
+            const auto normal=normalSizes.value(map),winter=winterSizes.value(map);
+            const auto bounds=season==4?normal.boundedTo(winter):season==3?winter:normal;
+            const QRect rect(pos,sizeOf(kind));
+            if (pos.x()>32767 || pos.y()>32767 || !QRect({},bounds).contains(rect)) return invalid;
+            QSet<QString> types;
+            for (const auto &other:std::as_const(rows)) {
+                if (other.slot==slot || other.map!=map) continue;
+                if (other.season==season) types.insert(other.kind);
+                if ((season==4 || other.season==4 || other.season==season) && other.area.intersects(rect))
+                    return "Field items overlap";
+            }
+            if (season!=4 && !types.contains(kind) && types.size()>=(map=="MAP_NORTH_SIDE_TOWN"?3:6))
+                return "No free item palette";
+            if (row.map==map) return replaceItem(row,kind,rect)?QString():invalid;
+        }
+        if (!transfer(row,clear?paths.value(slot):destinations.value(map),kind,pos)) return invalid;
+        row.map=map;
+        row.kind=kind;
+        row.area=clear?QRect():QRect(pos,sizeOf(kind));
+        return {};
+    }
+    return invalid;
 }
 
 void FieldTable::parse()
@@ -272,6 +386,13 @@ QString FieldTable::change(QString &slot,const QString &map,const QString &kind,
     const QRect rect(pos,sizeOf(kind));
     const bool adding=slot.isEmpty();
     if (fixedSlots() && (adding || kind.isEmpty())) return "Fixed save slots";
+    if (fixedSlots()) {
+        for (const auto &row:rows) if (row.slot==slot && row.map==map && row.season==season) {
+            if (!QRect({},bounds).contains(QRect(pos,sizeOf(kind)))) return "Invalid item position or season";
+            return assign(slot,map,kind,pos);
+        }
+        return invalid;
+    }
     if (!kind.isEmpty() && (!kinds(map,season).contains(kind) || !QRect({},bounds).contains(rect)))
         return "Invalid item position or season";
     for (const auto &row:rows) {
@@ -279,7 +400,7 @@ QString FieldTable::change(QString &slot,const QString &map,const QString &kind,
             ++n;
             last=&row;
             if (!adding && row.slot==slot && row.map==map &&
-                (kind.isEmpty() || kind==row.kind || (fixedSlots() && season!=4))) target=&row;
+                (kind.isEmpty() || kind==row.kind)) target=&row;
             if (adding && !target && row.map=="MAP_NONE" &&
                 (season==4?row.kind==kind:(row.kind=="APPLE")== (kind=="APPLE"))) target=&row;
         }
@@ -292,10 +413,6 @@ QString FieldTable::change(QString &slot,const QString &map,const QString &kind,
     if (adding && !target && (n>=36 || season==4 || kind=="APPLE")) return "No compatible save slot";
     if ((adding || (target && target->kind!=kind)) && season!=4 && !types.contains(kind) && types.size()>=(map=="MAP_NORTH_SIDE_TOWN"?3:6))
         return "No free item palette";
-    if (fixedSlots()) {
-        if (!QRect({},limits.value(slot)).contains(rect)) return "Invalid item position or season";
-        return replaceItem(*target,kind,rect)?QString():invalid;
-    }
     if (kind.isEmpty()) {
         if (!target || adding) return invalid;
         source.replace(source.indexOf(map,target->start),map.size(),"MAP_NONE");
@@ -319,22 +436,39 @@ void FieldTable::save(const QString &root,const FieldTable &before) const
     if (fixedSlots() || before.fixedSlots()) {
         const auto disk=read(root);
         if (!valid || !disk.valid || disk.changes(before) || disk.bindings!=before.bindings ||
-            bindings!=before.bindings || paths!=before.paths || source!=before.source || header!=before.header)
+            bindings!=before.bindings || paths.keys()!=before.paths.keys() || source!=before.source || header!=before.header)
             throw std::runtime_error("Field item sources or slot bindings changed externally");
         QStringList saved;
         try {
             for (const auto &path:documents.keys()) {
                 if (documents[path]==before.documents[path]) continue;
-                if (readText(root+'/'+path)!=before.documents[path]) throw std::runtime_error(path.toStdString());
-                writeText(root+'/'+path,documents[path]);
+                const auto full=root+'/'+path;
+                if (!before.documents.contains(path)) {
+                    QFile out(full);
+                    const auto bytes=documents[path].toUtf8();
+                    if (QFileInfo(full).absoluteDir().canonicalPath()!=QFileInfo(full).absolutePath() ||
+                        !out.open(QIODevice::WriteOnly|QIODevice::NewOnly)) throw std::runtime_error(path.toStdString());
+                    if (out.write(bytes)!=bytes.size() || !out.flush()) {
+                        out.remove();
+                        throw std::runtime_error(path.toStdString());
+                    }
+                } else {
+                    if (QFileInfo(full).canonicalFilePath()!=full || readText(full)!=before.documents[path])
+                        throw std::runtime_error(path.toStdString());
+                    writeText(full,documents[path]);
+                }
                 saved.append(path);
             }
             const auto check=read(root);
             if (!check.valid || check.changes(*this) || check.bindings!=bindings)
                 throw std::runtime_error(("Field item verification failed "+check.error).toStdString());
         } catch (...) {
-            for (const auto &path:saved)
-                if (readText(root+'/'+path)==documents[path]) writeText(root+'/'+path,before.documents[path]);
+            for (const auto &path:saved) {
+                const auto full=root+'/'+path;
+                if (readText(full)!=documents[path]) continue;
+                if (before.documents.contains(path)) writeText(full,before.documents[path]);
+                else QFile::remove(full);
+            }
             throw;
         }
         return;

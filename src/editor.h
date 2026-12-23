@@ -117,6 +117,8 @@ private:
     void rebuildFields();
     void connectFieldTools();
     void fieldMenu(QPoint pixel);
+    void manageFields(QString slot={},QPoint target={-1,-1});
+    void applyFields(const FieldTable &next);
     void addField(QPoint pos,QString existing={},int group=-1,QString current={});
     void changeField(QString slot,QString kind,int season,QPoint pos);
     void updateFieldSelection();

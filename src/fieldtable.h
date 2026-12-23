@@ -16,6 +16,10 @@ struct FieldTable {
     bool valid=false;
     QString error;
     bool fixedSlots() const { return !documents.isEmpty(); }
+    bool supportsEmpty=false;
+    QStringList maps() const { return destinations.keys(); }
+    QStringList options(const QString &slot) const;
+    QString assign(QString slot,QString map,QString kind,QPoint pos);
     QString site(const QString &slot) const;
     int changes(const FieldTable &before) const;
     static FieldTable read(const QString &root);
@@ -25,6 +29,9 @@ struct FieldTable {
 private:
     QMap<QString,QString> documents,bindings,paths;
     QMap<QString,QSize> limits;
+    QMap<QString,QString> destinations;
+    QMap<QString,QSize> normalSizes,winterSizes;
+    bool transfer(const Row &row,const QString &file,const QString &kind,QPoint pos);
     void parseLocations(const QString &root);
     bool replaceItem(const Row &target,const QString &kind,QRect rect);
     void parse();

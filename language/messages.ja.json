@@ -1,4 +1,13 @@
 {
+  "Field item slots": "全マップの採集物",
+  "All maps": "全マップ",
+  "Empty slot": "空き枠",
+  "Save slot": "セーブ枠",
+  "Release this slot?": "枠を空けますか？",
+  "Compiler lacks empty slot support": "コンパイラは空き枠に未対応です",
+  "Slot rules stay fixed": "枠の保存情報と判定は変わりません",
+  "No empty slot. Select an item to replace.": "空き枠なし。置き換える物を選択してください。",
+  "Replace slot?": "枠を置き換えますか？",
   "Edit schedule": "日程を編集",
   "All regions": "全地域",
   "Edit scene terrain": "シーンの地形を編集",
