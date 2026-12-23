@@ -30,6 +30,7 @@ struct Layout {
 class Project {
 public:
     QString root, region, localization;
+    QStringList regions;
     QStringList localizations;
     QString textDirectory() const { return localization.isEmpty()?region:localization; }
     QStringList names;

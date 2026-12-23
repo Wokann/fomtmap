@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "mapfixtures.h"
 #include "preferences.h"
 #include "scheduleroute.h"
 
@@ -948,7 +949,9 @@ private slots:
             QVERIFY(QDir().mkpath(QFileInfo(tmp.filePath(path)).absolutePath()));
             QVERIFY(QFile::copy(game+'/'+path,tmp.filePath(path)));
         };
-        for (auto path:{"src/map_data.cc","src/graphics.c","src/map_terrain.cc","include/map_selection.h",
+        const auto units=graphicsUnits(game);
+        for (const auto &path:units) copy(path);
+        for (auto path:{"src/map_data.cc","src/map_terrain.cc","include/map_selection.h",
                         "include/constants/maps.h","graphics_file_rules.mk","include/fomt_scripts.h"}) copy(path);
         if (QFileInfo::exists(game+"/data/maps/registry.json")) {
             Project source;
@@ -1052,7 +1055,7 @@ private slots:
         p.removeLayout();
         QVERIFY(!p.names.contains("garden"));
         QVERIFY(QFile::exists(tmp.filePath(p.mapSources.registry.isEmpty()?"data/maps/garden/layout.inc":"data/maps/garden/layout.json")));
-        for (QString path:{"src/map_data.cc","src/graphics.c","src/map_terrain.cc","include/map_selection.h","graphics_file_rules.mk"}) {
+        for (QString path:units+QStringList{"src/map_data.cc","src/map_terrain.cc","include/map_selection.h","graphics_file_rules.mk"}) {
             QFile src(game+'/'+path),dst(tmp.filePath(path));
             QVERIFY(src.open(QIODevice::ReadOnly) && dst.open(QIODevice::ReadOnly));
             QCOMPARE(src.readAll(),dst.readAll());
@@ -1277,7 +1280,7 @@ private slots:
             QVERIFY(!data.isEmpty());
             put(path,data);
         };
-        copy("src/graphics.c");
+        for (const auto &path:graphicsUnits(game)) copy(path);
         copy("include/constants/maps.h");
         const QString schedule="src/npc_schedule_mary.cc";
         copy(schedule);

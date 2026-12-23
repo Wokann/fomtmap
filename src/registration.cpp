@@ -151,7 +151,6 @@ QStringList references(const QString &root,const QRegularExpression &pattern,con
     return result;
 }
 
-const QStringList regions={"jp","us","eu","de"};
 }
 
 void Project::moveDoor(const QString &id,QPoint origin)
@@ -750,6 +749,7 @@ void Project::duplicateLayout(const QString &name)
         substitute(3+i,symbol);
         changes.create(path,bytes(root+'/'+layer));
         declarations+="extern u8 const "+symbol+"[];\n";
+        if (!resources.isEmpty()) resources+='\n';
         resources+="const u8 "+symbol+"[] = INCBIN_U8(\""+path.toLatin1()+".lz\");\n";
         const auto target=layer.toLatin1()+".lz: FOMT_LZ_ENCODE :=";
         QByteArray rule;
@@ -843,6 +843,8 @@ void Project::removeLayout()
                 const auto &line=lines[i];
                 if (ref.match(QString::fromUtf8(line)).hasMatch()) {
                     if (!receipt.removeOne(registrationHash(line))) reject("Changed or referenced: "+file);
+                    if (file==definitions.value(name).graphicsFile && i+2<lines.size() &&
+                        lines[i+1].trimmed().isEmpty() && ref.match(QString::fromUtf8(lines[i+2])).hasMatch()) ++i;
                     ++removed;
                 } else {
                     kept+=line;

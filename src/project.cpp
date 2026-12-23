@@ -105,7 +105,19 @@ void Project::open(const QString &folder, const QString &gameRegion,const QStrin
     // Discover packs from their marker without executing project Makefiles.
     const QDir text(next.root+"/text");
     const QStringList base={"jp","us","eu","de"};
-    next.localizations=base;
+    next.regions=base;
+    if (QFileInfo::exists(next.root+"/Makefile")) {
+        const auto make=QString::fromUtf8(read(resolve(next.root,"Makefile")));
+        const auto declared=QRegularExpression(R"((?m)^[ \t]*(?:REGIONS|REGION_TARGETS)[ \t]*:?=[ \t]*([a-zA-Z \t]+)[ \t]*\r?$)").match(make);
+        if (declared.hasMatch()) {
+            QStringList supported;
+            for (const auto &code:declared.captured(1).simplified().toLower().split(' '))
+                if (base.contains(code) && !supported.contains(code)) supported<<code;
+            if (!supported.isEmpty()) next.regions=supported;
+        }
+    }
+    if (!next.regions.contains(next.region)) next.region=next.regions.first();
+    next.localizations=next.regions;
     for (const auto &name:text.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks,QDir::Name)) {
         if (base.contains(name,Qt::CaseInsensitive) || name.contains(QRegularExpression("\\s"))) continue;
         const auto dir=text.filePath(name);

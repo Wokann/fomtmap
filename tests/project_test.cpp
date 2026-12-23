@@ -1,4 +1,5 @@
 #include "project.h"
+#include "mapfixtures.h"
 #include "scenes.h"
 
 #include <QCoreApplication>
@@ -80,7 +81,8 @@ int main(int argc,char **argv)
             check(QDir().mkpath(QFileInfo(path).absolutePath()),"mkdir");
             check(QFile::copy(game.root+'/'+file,path),"copy");
         };
-        for (const QString file : {"src/map_data.cc","src/graphics.c","src/map_terrain.cc"}) clone(file);
+        for (const QString file : {"src/map_data.cc","src/map_terrain.cc"}) clone(file);
+        for (const auto &file:graphicsUnits(game.root)) clone(file);
         if (!game.mapSources.registry.isEmpty()) {
             clone(game.mapSources.registry);
             clone("include/map_selection.h");

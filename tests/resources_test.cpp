@@ -1,4 +1,5 @@
 #include "project.h"
+#include "mapfixtures.h"
 #include "preferences.h"
 #include "scenes.h"
 #include <QCoreApplication>
@@ -51,11 +52,12 @@ static void exercise(const Project &game,const QString &base)
         while (it.hasNext()) copy(it.next().mid(game.root.size()+1));
     }
     QSet<QString> units;
-    for (const auto &item:game.mapSources.graphics) units.insert(item.source);
+    for (const auto &unit:graphicsUnits(game.root)) units.insert(unit);
+    if (QFileInfo::exists(game.root+"/Makefile")) copy("Makefile");
     for (const auto &owner:game.mapSources.terrainOwners) units.insert(owner);
     int count=0;
     for (const auto &unit:units)
-        check(QFile::copy(game.root+'/'+unit,tmp.filePath("src/parts/unit"+QString::number(++count)+"."+QFileInfo(unit).suffix())),unit);
+        check(QFile::copy(game.root+'/'+unit,tmp.filePath("src/parts/unit"+QString::number(++count)+"."+QFileInfo(unit).completeSuffix())),unit);
     check(QFile::copy(game.root+'/'+game.mapSources.layoutFile,tmp.filePath("src/registry.cc")),root);
     if (!game.mapSources.registry.isEmpty()) {
         copy(game.mapSources.registry);

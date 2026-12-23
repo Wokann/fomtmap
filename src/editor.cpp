@@ -1219,6 +1219,8 @@ bool Editor::openProject(const QString &folder,const QString &region,const QStri
     }
     recordProject();
     QSignalBlocker guard(regionBox);
+    regionBox->clear();
+    for (const auto &code:project.regions) regionBox->addItem(code.toUpper());
     regionBox->setCurrentText(project.region.toUpper());
     choicesByMap.clear();
     baseline={};
