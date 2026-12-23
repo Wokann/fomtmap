@@ -1,4 +1,13 @@
 {
+  "Town map": "町の地図",
+  "Farm map": "牧場の地図",
+  "Relocation points": "自宅の退避地点",
+  "Tile animation": "タイルアニメ",
+  "Map coordinates": "地図座標",
+  "Tile layers": "タイルレイヤー",
+  "World pixels": "フィールドのピクセル座標",
+  "Manual preview. Native triggers are not evaluated.": "手動プレビュー。発動条件は判定しません。",
+  "Random fallback on collision only": "衝突時のみランダムに選択",
   "Here now": "現在地のみ",
   "Add track": "トラック追加",
   "Lock map": "マップ固定",

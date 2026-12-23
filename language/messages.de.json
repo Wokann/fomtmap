@@ -1,4 +1,13 @@
 {
+  "Town map": "Stadtplan",
+  "Farm map": "Hofkarte",
+  "Relocation points": "Ausweichpunkte",
+  "Tile animation": "Kachelanimation",
+  "Map coordinates": "Kartenkoordinaten",
+  "Tile layers": "Kachelebenen",
+  "World pixels": "Weltkoordinaten in Pixeln",
+  "Manual preview. Native triggers are not evaluated.": "Manuelle Vorschau ohne Auslösebedingungen.",
+  "Random fallback on collision only": "Zufallsauswahl nur bei Kollision",
   "Here now": "Jetzt hier",
   "Add track": "Spur hinzufügen",
   "Lock map": "Karte fixieren",

@@ -362,6 +362,7 @@ void Editor::setupMenus()
         command(m,t("Fit to view"),[this]{zoom(0);},onMap());
     });
     menu("Map","mapMenu",[=](QMenu *m){
+        mapTools(m);
         auto layers=m->addMenu(t("Active layer"));
         for (auto b:layer->buttons()) check(layers,b->text(),b);
         command(m,t("Day"),[this]{palette->setCurrentIndex(0);});

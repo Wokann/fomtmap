@@ -1,4 +1,13 @@
 {
+  "Town map": "Town map",
+  "Farm map": "Farm map",
+  "Relocation points": "Relocation points",
+  "Tile animation": "Tile animation",
+  "Map coordinates": "Map coordinates",
+  "Tile layers": "Tile layers",
+  "World pixels": "World pixels",
+  "Manual preview. Native triggers are not evaluated.": "Manual preview. Native triggers are not evaluated.",
+  "Random fallback on collision only": "Random fallback on collision only",
   "Here now": "Here now",
   "Add track": "Add track",
   "Lock map": "Lock map",

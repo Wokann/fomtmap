@@ -50,6 +50,10 @@ private:
     QStackedWidget *mapViews,*bottomViews;
     QTabBar *bottomTabs;
     void clearTimeline();
+    void mapTools(QMenu *menu);
+    void editMini(bool farm);
+    void editRelocation(QString file);
+    void editAnimation(QString file);
     QSplitter *scriptView;
     QWidget *scriptHeader, *catalogPanel;
     QPushButton *expandScript;

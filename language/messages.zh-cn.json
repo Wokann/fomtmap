@@ -1,4 +1,13 @@
 {
+  "Town map": "城镇小地图",
+  "Farm map": "牧场小地图",
+  "Relocation points": "自宅避让点",
+  "Tile animation": "图块动画",
+  "Map coordinates": "地图坐标",
+  "Tile layers": "图块图层",
+  "World pixels": "场地像素坐标",
+  "Manual preview. Native triggers are not evaluated.": "手动预览，不执行游戏触发条件。",
+  "Random fallback on collision only": "仅在发生碰撞时随机选用",
   "Here now": "此刻在本图",
   "Add track": "添加轨道",
   "Lock map": "锁定地图",

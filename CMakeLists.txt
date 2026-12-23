@@ -29,6 +29,7 @@ add_library(editor STATIC
     src/editor.cpp src/editor.h src/menus.cpp
     src/fielditems.cpp src/workflows.cpp src/registration.cpp src/manage.cpp
     src/actors.cpp src/actors.h
+    src/mapextras.cpp src/mapextras.h src/mapdialogs.cpp
     src/scheduleroute.cpp src/scheduleroute.h src/npcschedule.cpp src/timeline.cpp src/routeeditor.cpp src/routeplayer.cpp src/routeplayer.h
     src/language.cpp src/language.h
 )

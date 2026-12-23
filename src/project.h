@@ -130,6 +130,7 @@ private:
     void indexDoors();
     void indexScenes();
     friend struct Scenes;
+    friend struct FrameStream;
     QImage sheet;
     QVector<QRgb> colors[2];
     QByteArray originalLayers[3];
