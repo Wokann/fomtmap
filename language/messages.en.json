@@ -1,6 +1,8 @@
 {
   "@name": "English",
   "File": "File",
+  "Move door overlay": "Move door overlay",
+  "Only the overlay moves. Check base terrain and return scripts separately.": "Only the overlay moves. Check base terrain and return scripts separately.",
   "Expand map": "Expand map",
   "Affected layouts: %1": "Affected layouts: %1",
   "Extend right and down in 8 px tiles. Existing coordinates stay fixed.": "Extend right and down in 8 px tiles. Existing coordinates stay fixed.",

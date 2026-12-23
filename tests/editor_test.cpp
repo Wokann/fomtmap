@@ -50,6 +50,39 @@ class EditorTest : public QObject
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     }
 private slots:
+    void doorNavigation()
+    {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,tmp.path());
+        const auto root=qEnvironmentVariable("FOMT_SOURCE");
+        Editor ui;
+        QVERIFY(ui.openProject(root,"jp","supermarket"));
+        auto rows=ui.findChild<QTreeWidget*>("scenes");
+        auto maps=ui.findChild<QTreeWidget*>("layouts");
+        auto scripts=ui.findChild<QComboBox*>("scripts");
+        QVERIFY(rows && maps && scripts);
+        QList<QTreeWidgetItem*> door;
+        for (int i=0;i<rows->topLevelItemCount();++i) {
+            auto item=rows->topLevelItem(i);
+            if (item->toolTip(0).startsWith("DOOR_")) door<<item;
+        }
+        QCOMPARE(door.size(),2);
+        door.first()->setCheckState(0,Qt::Checked);
+        emit rows->itemDoubleClicked(door.first(),1);
+        const auto script=scripts->currentText();
+        QVERIFY(script.contains("EnterSupermarketBackRoom"));
+        door.last()->setCheckState(0,Qt::Checked);
+        QCOMPARE(door.first()->checkState(0),Qt::Unchecked);
+        maps->setCurrentItem(maps->topLevelItem(0));
+        auto catalog=ui.findChild<QTreeWidget*>("allEvents");
+        auto matches=catalog->findItems(script.mid(12,5),Qt::MatchStartsWith);
+        QCOMPARE(matches.size(),1);
+        emit catalog->itemClicked(matches.first(),0);
+        QCOMPARE(maps->currentItem()->data(1,Qt::UserRole).toString(),QString("supermarket"));
+        QCOMPARE(scripts->currentText(),script);
+    }
+
     void layoutNavigation()
     {
         QTemporaryDir tmp;
@@ -1983,7 +2016,7 @@ private slots:
         QCOMPARE(list->currentItem()->data(1,Qt::UserRole).toString(),QString("farm"));
         auto catalog=editor.findChild<QTreeWidget*>("allEvents");
         nav->setCurrentIndex(1);
-        for (auto link:{QString("0351_:farmhouse:map_terrain.cc"),QString("0572_:mothers_hill_middle:game_world.cc"),
+        for (auto link:{QString("0351_:farmhouse:terrain.inc"),QString("0572_:mothers_hill_middle:game_world.cc"),
                        QString("0978_:mine_starting_floor:world_saved_map.cc")}) {
             auto prefix=link.section(':',0,0);
             editor.findChild<QLineEdit*>("filter")->setText(prefix);

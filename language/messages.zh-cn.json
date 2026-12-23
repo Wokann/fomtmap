@@ -1,6 +1,8 @@
 {
   "@name": "简体中文",
   "File": "文件",
+  "Move door overlay": "移动门覆盖层",
+  "Only the overlay moves. Check base terrain and return scripts separately.": "只移动覆盖层。请另行检查基础地形和回程脚本。",
   "Expand map": "扩容",
   "Affected layouts: %1": "同步更新的布局：%1",
   "Extend right and down in 8 px tiles. Existing coordinates stay fixed.": "以左上角为原点，向右和向下扩展。每格 8 像素，原有坐标保持不变。",

@@ -1034,6 +1034,47 @@ QWidget *Editor::inspector()
     eventBox->addWidget(events,1);
     eventsDock->setWidget(eventPage);
     connect(sceneList,&QTreeWidget::currentItemChanged,this,&Editor::describeScene);
+    connect(sceneList,&QTreeWidget::itemDoubleClicked,this,[this](QTreeWidgetItem *item){
+        const auto patch=scenes.patches.value(sceneList->indexOfTopLevelItem(item));
+        if (patch.door.isEmpty()) return;
+        for (const auto &attr:patch.dictionary)
+            if (!attr.interact.isEmpty()) { displayScript(attr.interact); return; }
+    });
+    sceneList->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(sceneList,&QTreeWidget::customContextMenuRequested,this,[this](QPoint point){
+        const auto patch=scenes.patches.value(sceneList->indexOfTopLevelItem(sceneList->itemAt(point)));
+        if (patch.door.isEmpty()) return;
+        QMenu menu(this);
+        for (const auto &attr:patch.dictionary)
+            if (!attr.interact.isEmpty())
+                menu.addAction(t("Script"),this,[this,s=attr.interact]{displayScript(s);});
+        auto move=menu.addAction(t("Move door overlay"));
+        move->setEnabled(project.doors.contains(patch.door) && !saveButton->isEnabled() && !painting);
+        if (menu.exec(sceneList->viewport()->mapToGlobal(point))!=move) return;
+        QDialog dialog(this);
+        dialog.setWindowTitle(t("Move door overlay"));
+        QFormLayout form(&dialog);
+        QSpinBox x,y;
+        x.setRange(0,qMin(255,project.map.width-patch.area.width()));
+        y.setRange(0,qMin(255,project.map.height-patch.area.height()));
+        x.setValue(patch.area.x());
+        y.setValue(patch.area.y());
+        form.addRow("X",&x);
+        form.addRow("Y",&y);
+        form.addRow(new QLabel(t("Only the overlay moves. Check base terrain and return scripts separately.")));
+        QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        form.addRow(&buttons);
+        connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+        connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        if (!dialog.exec() || !canLeave()) return;
+        const QPoint origin(x.value(),y.value());
+        if (origin==patch.area.topLeft()) return;
+        try {
+            project.moveDoor(patch.door,origin);
+            rescan();
+            centerAt(origin);
+        } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+    });
     connect(sceneList,&QTreeWidget::itemChanged,this,[this](QTreeWidgetItem *item) {
         QSignalBlocker guard(sceneList);
         const int i=sceneList->indexOfTopLevelItem(item);

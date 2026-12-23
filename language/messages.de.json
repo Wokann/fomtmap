@@ -1,6 +1,8 @@
 {
   "@name": "Deutsch",
   "File": "Datei",
+  "Move door overlay": "Türebene verschieben",
+  "Only the overlay moves. Check base terrain and return scripts separately.": "Nur die Türebene wird verschoben. Gelände und Rückwegskripte separat prüfen.",
   "Expand map": "Erweitern",
   "Affected layouts: %1": "Betroffene Karten: %1",
   "Extend right and down in 8 px tiles. Existing coordinates stay fixed.": "Nach rechts und unten erweitern. 8 Pixel pro Kachel. Koordinaten bleiben erhalten.",

@@ -1,6 +1,8 @@
 {
   "@name": "日本語",
   "File": "ファイル",
+  "Move door overlay": "ドアの重ね表示を移動",
+  "Only the overlay moves. Check base terrain and return scripts separately.": "移動するのは重ね表示のみです。基本地形と帰りのスクリプトは別途確認してください。",
   "Expand map": "拡張",
   "Affected layouts: %1": "対象のレイアウト：%1",
   "Extend right and down in 8 px tiles. Existing coordinates stay fixed.": "左上を固定し、右と下に拡張します。1 マスは 8 ピクセルです。",
