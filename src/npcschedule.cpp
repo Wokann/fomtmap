@@ -240,6 +240,87 @@ void NpcSchedule::change(int table,int entry,int minute,int path) const
     commit(file,schedules,next.schedules);
 }
 
+void NpcSchedule::modify(Action action,int table,int entry,int path,int minute,QString map,
+                         QPoint start,bool speed,int facing) const
+{
+    const auto file=folder+"/schedule.json";
+    require(merged,file);
+    auto next=*this;
+    auto &data=next.schedules;
+    const auto nl=data.contains("\r\n")?QByteArray("\r\n"):QByteArray("\n");
+    auto id=[](int n){return QString::number(n);};
+    // Preserve the original values, including regional aliases. Only renumber children of this object.
+    auto splice=[&](QStringList keys,int count,int at,QByteArray value={}){
+        const bool remove=value.isEmpty();
+        require(at>=0 && at<=(remove?count-1:count) && (!remove || count>1),file+" "+keys.join('/'));
+        const QByteArray indent(keys.size()*4,' ');
+        QByteArray out="{";
+        int n=0;
+        auto append=[&](QByteArray body){
+            if (n) out+=",";
+            out+=nl+indent+"    \""+QByteArray::number(n++)+"\": "+body;
+        };
+        for (int i=0;i<=count;++i) {
+            if (i==at && !remove) append(value);
+            if (i==count || (remove && i==at)) continue;
+            const auto s=field(data,keys+QStringList{id(i)});
+            append(data.mid(s.at,s.length));
+        }
+        replace(data,keys,out+nl+indent+"}");
+    };
+    const bool validTable=table>=0 && table<tables.size();
+    const auto row="{ \"minute\": "+QByteArray::number(minute)+", \"path\": "+QByteArray::number(path)+" }";
+    switch (action) {
+    case Bind:
+        require(entry>=0 && entry<choices.size() && (table==-1 || validTable),file+" choices");
+        replace(data,{"choices",id(entry)},table==-1?QByteArray("null"):QByteArray::number(table));
+        break;
+    case AddTable:
+        splice({"schedules"},tables.size(),tables.size(),"{"+nl+"            \"0\": "+row+nl+"        }");
+        break;
+    case DeleteTable:
+        require(validTable && !choices.contains(id(table)),file+" choices → "+id(table));
+        for (int i=0;i<choices.size();++i)
+            if (choices.at(i).toInt()>table)
+                replace(data,{"choices",id(i)},QByteArray::number(choices.at(i).toInt()-1));
+        splice({"schedules"},tables.size(),table);
+        break;
+    case AddEntry:
+    case DeleteEntry: {
+        require(validTable,file);
+        const auto &rows=tables.at(table);
+        if (action==AddEntry) {
+            entry=0;
+            while (entry<rows.size() && rows.at(entry).minute<minute) ++entry;
+        }
+        splice({"schedules",id(table)},rows.size(),entry,action==AddEntry?row:QByteArray());
+        break;
+    }
+    case AddPath: {
+        require(maps.contains(map) && facing>=0 && facing<directions.size(),file+" map / facing");
+        const auto pad=nl+"            ";
+        const auto body="{"+pad+"\"map\": \""+map.toLatin1()+"\","+pad+"\"startPixels\": ["+
+            QByteArray::number(start.x())+", "+QByteArray::number(start.y())+"],"+pad+
+            "\"facing\": \""+directions.at(facing).toLatin1()+"\","+pad+
+            "\"movement\": \""+(speed?"speed":"timed")+"\","+pad+"\"points\": {}"+nl+"        }";
+        splice({"paths"},paths.size(),paths.size(),body);
+        break;
+    }
+    case DeletePath:
+        require(path>=0 && path<paths.size() && paths.at(path).route.references.isEmpty(),
+                file+" schedules → "+id(path));
+        for (int i=0;i<tables.size();++i)
+            for (int j=0;j<tables.at(i).size();++j)
+                if (tables.at(i).at(j).path>path)
+                    replace(data,{"schedules",id(i),id(j),"path"},QByteArray::number(tables.at(i).at(j).path-1));
+        splice({"paths"},paths.size(),path);
+        break;
+    }
+    next.geometry=data;
+    next.parse();
+    commit(file,schedules,data);
+}
+
 bool ScheduleRoute::current() const
 {
     return json() && readFile(file)==original && readFile(scheduleFile)==scheduleBytes;

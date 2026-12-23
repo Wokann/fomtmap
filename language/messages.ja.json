@@ -1,4 +1,13 @@
 {
+  "Manage": "管理",
+  "Bind choice": "選択番号を設定",
+  "New schedule": "日程を追加",
+  "Delete schedule": "日程を削除",
+  "Add time entry": "時刻を追加",
+  "Delete time entry": "時刻を削除",
+  "New path": "経路を追加",
+  "Delete path": "経路を削除",
+  "Unbound schedules do not trigger": "未登録の日程は自動実行されません",
   "Schedules": "日程",
   "Paths": "経路",
   "Path": "経路",

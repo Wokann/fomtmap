@@ -21,6 +21,7 @@ class QLineEdit;
 class QPushButton;
 class QCheckBox;
 class QTreeWidget;
+class QTreeWidgetItem;
 class QScrollArea;
 class QTabWidget;
 class QPlainTextEdit;
@@ -153,6 +154,7 @@ private:
     void locateNpcReference(int index);
     void loadRoutes();
     void editRoute();
+    void openRouteItem(QTreeWidgetItem *item);
     void editSchedule();
     QWidget *scheduleBrowser();
     SourceEdit::Position pendingPosition;

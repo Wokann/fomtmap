@@ -1,4 +1,13 @@
 {
+  "Manage": "管理",
+  "Bind choice": "绑定选择编号",
+  "New schedule": "新增日程",
+  "Delete schedule": "删除日程",
+  "Add time entry": "插入当前时间和路径",
+  "Delete time entry": "删除时间条目",
+  "New path": "新增路径",
+  "Delete path": "删除路径",
+  "Unbound schedules do not trigger": "未绑定的日程不会自动触发",
   "Schedules": "日程",
   "Paths": "路径",
   "Path": "路径",

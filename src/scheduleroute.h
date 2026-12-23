@@ -68,6 +68,10 @@ struct NpcSchedule {
     QVector<Path> paths;
     QString symbol,selector;
     bool merged=false;
+    enum Action { Bind, AddTable, DeleteTable, AddEntry, DeleteEntry, AddPath, DeletePath };
+    void modify(Action action,int table,int entry,int path,int minute=0,QString map={},
+                QPoint start={},bool speed=false,int facing=0) const;
+    QStringList locations() const { return maps.keys(); }
     static QMap<QString,NpcSchedule> read(const QString &root,const QString &region,const QStringList &regions);
     void change(int table,int entry,int minute,int path) const;
 private:

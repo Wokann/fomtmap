@@ -1,4 +1,13 @@
 {
+  "Manage": "Verwalten",
+  "Bind choice": "Auswahl zuweisen",
+  "New schedule": "Neuer Tagesplan",
+  "Delete schedule": "Tagesplan löschen",
+  "Add time entry": "Zeit hinzufügen",
+  "Delete time entry": "Zeit löschen",
+  "New path": "Neuer Weg",
+  "Delete path": "Weg löschen",
+  "Unbound schedules do not trigger": "Nicht zugewiesene Pläne werden nicht ausgelöst",
   "Schedules": "Tagespläne",
   "Paths": "Wege",
   "Path": "Weg",

@@ -534,6 +534,12 @@ void Editor::editSchedule()
     connect(&table,&QComboBox::currentIndexChanged,&dialog,fill);
     connect(&entry,&QComboBox::currentIndexChanged,&dialog,select);
     fill();
+    if (auto browser=findChild<QTabWidget*>("scheduleBrowser")) {
+        table.setCurrentIndex(browser->findChild<QComboBox*>("npcTables")->currentIndex());
+        auto displayed=browser->findChild<QTreeWidget*>("npcEntries");
+        if (displayed->currentItem()) entry.setCurrentIndex(displayed->indexOfTopLevelItem(displayed->currentItem()));
+        if (browser->currentIndex()==1) path.setCurrentIndex(browser->findChild<QComboBox*>("npcPaths")->currentIndex());
+    }
     QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
@@ -541,11 +547,97 @@ void Editor::editSchedule()
     connect(&points,&QListWidget::itemDoubleClicked,&dialog,[&]{dialog.done(2);});
     auto jump=buttons.addButton(t("Edit route"),QDialogButtonBox::ActionRole);
     connect(jump,&QPushButton::clicked,&dialog,[&]{dialog.done(2);});
+    if (npc.merged) {
+        auto actions=new QMenu(&dialog);
+        auto manage=buttons.addButton(t("Manage"),QDialogButtonBox::ActionRole);
+        manage->setMenu(actions);
+        auto add=[&](QString label,NpcSchedule::Action op){
+            return actions->addAction(t(label),&dialog,[&dialog,op]{dialog.done(10+op);});
+        };
+        add("Bind choice",NpcSchedule::Bind);
+        add("New schedule",NpcSchedule::AddTable);
+        add("Delete schedule",NpcSchedule::DeleteTable);
+        actions->addSeparator();
+        add("Add time entry",NpcSchedule::AddEntry);
+        add("Delete time entry",NpcSchedule::DeleteEntry);
+        actions->addSeparator();
+        add("New path",NpcSchedule::AddPath);
+        add("Delete path",NpcSchedule::DeletePath);
+    }
     const auto result=dialog.exec();
+    if (result>=10) {
+        const auto op=NpcSchedule::Action(result-10);
+        int s=table.currentIndex(),i=entry.currentIndex(),p=path.currentIndex();
+        const int minute=(QTime(6,0).secsTo(time.time())/60+1440)%1440;
+        QDialog confirm(this);
+        confirm.setWindowTitle(gameNames.actor(name));
+        QFormLayout changes(&confirm);
+        QComboBox choice,binding,where,mode,face;
+        QSpinBox x,y;
+        QString summary=table.currentText()+"\n"+entry.currentText();
+        if (op==NpcSchedule::Bind) {
+            binding.addItem("null",-1);
+            for (int n=0;n<npc.tables.size();++n) binding.addItem("#"+QString::number(n),n);
+            for (int n=0;n<npc.choices.size();++n)
+                choice.addItem(QString("#%1  →  %2").arg(n).arg(npc.choices[n]=="-"?"null":"#"+npc.choices[n]));
+            changes.addRow("choices",&choice);
+            changes.addRow(t("Schedules"),&binding);
+            binding.setCurrentIndex(s+1);
+            summary=t("Bind choice");
+        } else if (op==NpcSchedule::AddPath) {
+            where.addItems(npc.locations());
+            where.setCurrentText(npcMap);
+            for (auto b:{&x,&y}) b->setRange(-32768,32767);
+            mode.addItems({"timed","speed"});
+            face.addItems({"FACING_DOWN","FACING_UP","FACING_LEFT","FACING_RIGHT"});
+            changes.addRow(t("Map"),&where);
+            changes.addRow("X",&x);
+            changes.addRow("Y",&y);
+            changes.addRow(t("Movement"),&mode);
+            changes.addRow("facing",&face);
+            summary=t("New path")+" #"+QString::number(npc.paths.size());
+        } else if (op==NpcSchedule::DeletePath) {
+            if (!npc.paths.at(p).route.references.isEmpty()) {
+                showError(t("Used by schedules")+" · "+npc.paths.at(p).route.references.join(", "));
+                return;
+            }
+            summary=t("Delete path")+" · "+path.currentText();
+        } else if (op==NpcSchedule::DeleteTable) {
+            if (npc.choices.contains(QString::number(s))) { showError(t("Bind choice")+" · "+table.currentText()); return; }
+            summary=t("Delete schedule")+" · "+table.currentText();
+        } else if (op==NpcSchedule::AddEntry || op==NpcSchedule::AddTable) {
+            summary=op==NpcSchedule::AddEntry?t("Add time entry")+" · "+table.currentText():
+                t("New schedule")+" #"+QString::number(npc.tables.size())+"\n"+t("Unbound schedules do not trigger");
+            summary+="\n"+time.time().toString("HH:mm")+" → "+path.currentText();
+        } else summary=t("Delete time entry")+"\n"+summary;
+        changes.addRow(new QLabel(summary));
+        QDialogButtonBox accept(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+        changes.addRow(&accept);
+        connect(&accept,&QDialogButtonBox::accepted,&confirm,&QDialog::accept);
+        connect(&accept,&QDialogButtonBox::rejected,&confirm,&QDialog::reject);
+        if (confirm.exec()) try {
+            if (op==NpcSchedule::Bind) { s=binding.currentData().toInt(); i=choice.currentIndex(); }
+            npc.modify(op,s,i,p,minute,where.currentText(),{x.value(),y.value()},mode.currentIndex()==1,face.currentIndex());
+            rescan();
+        } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+        return;
+    }
     if (result==2) {
         const auto token=npc.paths.at(path.currentIndex()).map;
         const auto layout=token==npcMap?project.map.name:project.layoutForMap(token,fieldSeason()==3);
         if (token!="MAP_NONE" && !layout.isEmpty() && (layout==project.map.name || navigate(layout))) {
+            const auto &record=npc.paths.at(path.currentIndex());
+            if (record.route.references.isEmpty()) {
+                QTreeWidgetItem standalone({gameNames.actor(name)+" #"+QString::number(path.currentIndex())});
+                standalone.setData(0,Qt::UserRole,QVariant::fromValue(record.route.path()));
+                standalone.setData(0,Qt::UserRole+4,name);
+                standalone.setData(0,Qt::UserRole+5,record.facing);
+                standalone.setData(0,Qt::UserRole+6,path.currentIndex());
+                standalone.setData(0,Qt::UserRole+8,QVariant::fromValue(record.route));
+                pages->setTabEnabled(1,true);
+                openRouteItem(&standalone);
+                return;
+            }
             for (int i=0;i<routes->topLevelItemCount();++i) {
                 auto target=routes->topLevelItem(i);
                 if (target->data(0,Qt::UserRole+4).toString()!=name ||
@@ -570,6 +662,11 @@ void Editor::editRoute()
 {
     auto item=routes->currentItem();
     if (!item || item->isHidden()) { pages->setCurrentIndex(0); return; }
+    openRouteItem(item);
+}
+
+void Editor::openRouteItem(QTreeWidgetItem *item)
+{
     if (auto existing=routePage->findChild<QWidget*>("routeEditorPage")) {
         if (existing->property("title").toString()==item->text(0)) { pages->setCurrentIndex(1); return; }
         if (!closeRoute()) return;

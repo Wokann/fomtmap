@@ -1,4 +1,13 @@
 {
+  "Manage": "Manage",
+  "Bind choice": "Bind choice",
+  "New schedule": "New schedule",
+  "Delete schedule": "Delete schedule",
+  "Add time entry": "Add time entry",
+  "Delete time entry": "Delete time entry",
+  "New path": "New path",
+  "Delete path": "Delete path",
+  "Unbound schedules do not trigger": "Unbound schedules do not trigger",
   "Schedules": "Schedules",
   "Paths": "Paths",
   "Path": "Path",
