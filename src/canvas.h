@@ -38,7 +38,8 @@ public:
     void setGrouping(int size) { grouping=size; update(); }
     void setStamp(QSize size) { stamp=size; update(); }
     void setGrid(bool on);
-    void setMarks(QImage mask,QByteArray flags={});
+    void setMarks(QImage mask,QByteArray flags={},int index=-1,QVector<int> indices={});
+    int isolatedIndex() const { return markIndex; }
     QList<QPair<QRect,QString>> fishingLabels;
     bool inBounds(QPoint cell) const;
 
@@ -72,6 +73,8 @@ private:
     void endStroke();
     QImage image, marks;
     QByteArray attributes;
+    int markIndex=-1;
+    QVector<int> markNumbers;
     int fieldMode=0;
     QList<FieldMarker> items;
     int movingRow=-1;

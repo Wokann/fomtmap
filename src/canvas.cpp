@@ -52,8 +52,10 @@ void Canvas::setTool(Tool value)
 
 void Canvas::select(QPoint pos) { selection = pos; update(); }
 void Canvas::setGrid(bool on) { grid = on; update(); }
-void Canvas::setMarks(QImage mask,QByteArray flags)
+void Canvas::setMarks(QImage mask,QByteArray flags,int index,QVector<int> indices)
 {
+    markNumbers=std::move(indices);
+    markIndex=index;
     marks=std::move(mask);
     attributes=std::move(flags);
     update();
@@ -124,10 +126,18 @@ void Canvas::paintEvent(QPaintEvent *e)
                 if (flags&2) text+='W';
                 if (flags&4) text+='S';
                 if (flags&8) text+='A';
+                const bool numbered=!markNumbers.isEmpty();
+                if (numbered) text=QString::number(markNumbers.at(row*marks.width()+col));
                 glyph.setPixelSize(qBound(7,int(s/(text.size()*0.76+0.45)),18));
                 painter.setFont(glyph);
                 const QRect cell(col*s,row*s,s,s);
-                if (s==8 && text.size()>1) text="+";
+                if (s==8 && text.size()>1 && !numbered) text="+";
+                if (numbered) {
+                    const int width=QFontMetrics(glyph).horizontalAdvance(text);
+                    glyph.setStretch(qBound(10,100*(s-1)/qMax(1,width),100));
+                    painter.setFont(glyph);
+                    glyph.setStretch(100);
+                }
                 painter.setPen(QColor(0,0,0,185));
                 painter.drawText(cell.translated(1,1),Qt::AlignCenter,text);
                 painter.setPen(Qt::white);

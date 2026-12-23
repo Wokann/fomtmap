@@ -348,6 +348,7 @@ void Editor::unbindEvent(bool global)
     if (QMessageBox::question(this,t("Unbind"),t("Unbind %1 cells?").arg(count),
             QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)!=QMessageBox::Yes) return;
     const auto old=map.attributes.size();
+    originalCount=old;
     QHash<int,int> ids;
     for (int n:replacements.keys()) {
         ids[n]=project.eventIndex(replacements.value(n));

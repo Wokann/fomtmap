@@ -1,4 +1,10 @@
 {
+  "Only selected index": "仅选中项",
+  "Indices": "编号",
+  "Add attribute": "新增属性",
+  "Delete attribute": "删除属性",
+  "Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.": "删除 #%1？引用它的格子将改为 #0。后续编号及引用同步前移，影响所有共用布局和地区。",
+  "By index": "按索引绘制",
   "No scheduled visitors on this map": "本图没有已排定的访客",
   "Town map": "城镇小地图",
   "Farm map": "牧场小地图",

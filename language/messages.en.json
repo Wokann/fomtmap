@@ -1,4 +1,10 @@
 {
+  "Only selected index": "Only selected index",
+  "Indices": "Indices",
+  "Add attribute": "Add attribute",
+  "Delete attribute": "Delete attribute",
+  "Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.": "Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.",
+  "By index": "By index",
   "No scheduled visitors on this map": "No scheduled visitors on this map",
   "Town map": "Town map",
   "Farm map": "Farm map",

@@ -91,7 +91,7 @@ void Editor::pickArea(QRect area,bool fromMap)
             data<<(tile|(bank->currentData().toInt()<<12)|(flipX->isChecked()<<10)|(flipY->isChecked()<<11));
         }
     const int first=data.first();
-    if (channel<0) terrain->setCurrentIndex(first);
+    if (channel<0) {terrainAction->setCurrentIndex(0);terrain->setCurrentIndex(first);}
     else {
         brush=first&1023;
         if (!raw && tileMode->currentIndex()==1 && first>>12) {
@@ -169,6 +169,7 @@ void Editor::configureEvent()
             status->setText(t("No matching script"));
             return;
         }
+    originalCount=map.attributes.size();
     const int next=project.eventIndex(entry);
     if (next<0) { status->setText(t("Cannot extend terrain table")); return; }
     if (map.grid[index]==next) return;

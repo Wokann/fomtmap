@@ -24,6 +24,36 @@ private:
 
 struct FieldStroke final : Stroke { using Stroke::Stroke; };
 
+class AttributeRow final : public QWidget {
+public:
+    QToolButton *key=new QToolButton(this);
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button()==Qt::LeftButton) key->click();
+        else QWidget::mousePressEvent(event);
+    }
+};
+
+// Keep the complete event list out of idle rows. A large map can have hundreds of pickers.
+class TerrainPicker final : public QComboBox {
+    QStringListModel *scripts;
+    void prepare() {
+        if (model()==scripts) return;
+        const auto text=currentText();
+        setModel(scripts);
+        setCurrentIndex(scripts->stringList().indexOf(text));
+        setEditText(text);
+        lineEdit()->selectAll();
+    }
+public:
+    explicit TerrainPicker(QStringListModel *model):scripts(model) {}
+    void showPopup() override { prepare(); QComboBox::showPopup(); }
+    void focusInEvent(QFocusEvent *event) override {
+        prepare();
+        QComboBox::focusInEvent(event);
+    }
+    void wheelEvent(QWheelEvent *event) override { event->ignore(); }
+};
+
 QWidget *row(std::initializer_list<QWidget*> widgets, int spacing = 6)
 {
     auto box = new QWidget;
@@ -764,7 +794,10 @@ QWidget *Editor::middle()
     connect(canvas,&Canvas::requestZoom,this,[this](int delta,QPoint p){zoom(canvas->scale()+delta,p);});
     connect(canvas,&Canvas::requestPan,this,[this](QPoint delta){panTo(view,scrollPos(view)+delta);});
     connect(canvas,&Canvas::hovered,this,&Editor::updateInfo);
-    connect(canvas,&Canvas::startEdit,this,[this]{painting=true;before.clear();strokeLayer=active();});
+    connect(canvas,&Canvas::startEdit,this,[this]{
+        painting=true;before.clear();strokeLayer=active();
+        originalCount=project.map.attributes.size();
+    });
     connect(canvas,&Canvas::applyTool,this,&Editor::apply);
     connect(canvas,&Canvas::finishEdit,this,&Editor::finish);
     return mid;
@@ -1056,13 +1089,83 @@ QWidget *Editor::inspector()
     auto eventBox = new QVBoxLayout(eventPage);
     eventBox->setContentsMargins(5,4,5,4);
     eventBox->setSpacing(4);
-    terrain = new QComboBox; terrain->setObjectName("terrain");
+    terrain = new QComboBox(eventPage); terrain->setObjectName("terrain");
+    terrain->hide();
     terrain->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     setEvent=button("Set event","setEvent");
     connect(setEvent,&QPushButton::clicked,this,&Editor::configureEvent);
     auto unlink=button("Unbind","unbindRow");
     connect(unlink,&QPushButton::clicked,this,[this]{unbindEvent(false);});
     eventBox->addWidget(row({label("Terrain brush"),nullptr,unlink,setEvent}));
+    isolateTerrain=new QCheckBox;
+    isolateTerrain->setObjectName("isolateTerrain");
+    translations.append([this]{isolateTerrain->setText(t("Only selected index"));});
+    addAttribute=button("+","addAttribute");
+    deleteAttribute=button("−","deleteAttribute");
+    translations.append([this]{
+        addAttribute->setToolTip(t("Add attribute"));
+        deleteAttribute->setToolTip(t("Delete attribute"));
+    });
+    showIndices=new QCheckBox;
+    showIndices->setObjectName("showIndices");
+    translations.append([this]{showIndices->setText(t("Indices"));});
+    connect(showIndices,&QCheckBox::toggled,this,[this]{updateMarks();});
+    connect(showIndices,&QCheckBox::clicked,this,[this]{showIndices->setProperty("chosen",true);});
+    eventBox->addWidget(row({isolateTerrain,showIndices,nullptr,addAttribute,deleteAttribute},3));
+    terrainAction=new QComboBox;
+    terrainAction->setObjectName("terrainAction");
+    terrainScript=new QComboBox;
+    terrainScript->setObjectName("terrainScript");
+    terrainScript->setEditable(true);
+    terrainScript->setInsertPolicy(QComboBox::NoInsert);
+    terrainScript->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    terrainScript->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+    terrainScript->hide();
+    translations.append([this]{
+        QSignalBlocker guard(terrainAction);
+        int old=qMax(0,terrainAction->currentIndex());
+        terrainAction->clear();
+        terrainAction->addItem(t("By index"));
+        for (auto key:{"Blocked","Water","Step","Use"}) {
+            terrainAction->addItem("+ "+t(key));
+            terrainAction->addItem("− "+t(key));
+        }
+        terrainAction->setCurrentIndex(old);
+        terrainScript->lineEdit()->setPlaceholderText(t("Search scripts"));
+    });
+    auto brushRow=new QHBoxLayout;
+    brushRow->addWidget(terrainAction);
+    brushRow->addWidget(terrainScript,1);
+    eventBox->addLayout(brushRow);
+    connect(terrainAction,&QComboBox::currentIndexChanged,this,[this](int mode){
+        terrainScript->setVisible(mode==5 || mode==7);
+    });
+    connect(terrainAction,&QComboBox::activated,this,[this](int mode){
+        isolateTerrain->setChecked(false);
+        stamp.clear();
+        layer->button(3)->setChecked(true);
+        canvas->setStamp({1,1});
+        tools->button(Canvas::Paint)->click();
+        if (mode>0) overlay->button(mode<=2?1:mode<=4?3:2)->setChecked(true);
+        if (mode==5 || mode==7) {terrainScript->setFocus();terrainScript->showPopup();}
+    });
+    connect(isolateTerrain,&QCheckBox::toggled,this,[this]{updateMarks();});
+    connect(terrain,&QComboBox::currentIndexChanged,this,&Editor::refreshAttributeSelection);
+    connect(addAttribute,&QPushButton::clicked,this,[this]{
+        auto next=project.map;
+        if (previewing || next.attributes.isEmpty() || next.attributes.size()>=256) return;
+        next.attributes.append(Terrain{});
+        changeAttributes(next,next.attributes.size()-1);
+    });
+    connect(deleteAttribute,&QPushButton::clicked,this,[this]{
+        auto next=project.map;
+        int i=terrain->currentIndex();
+        if (previewing || !next.removeAttribute(i)) return;
+        if (QMessageBox::question(this,t("Delete attribute"),
+            t("Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.").arg(i)
+            +"\n"+project.users(next.terrain).join(", "),QMessageBox::Yes|QMessageBox::Cancel,QMessageBox::Cancel)==QMessageBox::Yes)
+            changeAttributes(next,0);
+    });
     terrainKeys=new QWidget;
     auto keys=new QGridLayout(terrainKeys);
     keys->setContentsMargins(0,0,0,0);
@@ -1070,15 +1173,16 @@ QWidget *Editor::inspector()
     auto scroll=new QScrollArea;
     scroll->setWidgetResizable(true);
     scroll->setWidget(terrainKeys);
-    scroll->setFixedHeight(fontMetrics().height()*4+10);
-    eventBox->addWidget(scroll);
-    eventBox->addWidget(label("B Blocked · W Water · S Step · A Use"));
-    eventBox->addWidget(terrain);
+    scroll->setObjectName("attributeScroll");
+    scroll->setMinimumHeight(fontMetrics().height()*5);
+    keys->setAlignment(Qt::AlignTop);
+    eventBox->addWidget(scroll,3);
     eventInfo = label("");
     eventInfo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
     eventInfo->setWordWrap(true);
     eventBox->addWidget(eventInfo);
     events = new QTreeWidget; events->setObjectName("events");
+    events->setMinimumHeight(fontMetrics().height()*3);
     events->setColumnCount(2);
     events->setRootIsDecorated(false);
     events->setColumnWidth(0,76);
@@ -1298,12 +1402,14 @@ QWidget *Editor::inspector()
     });
     connect(layer,&QButtonGroup::idClicked,this,[this](int id){preferredLayer=id;});
     connect(terrain,&QComboBox::activated,this,[this]{
+        terrainAction->setCurrentIndex(0);
         stamp.clear();
         layer->button(3)->setChecked(true);
         canvas->setStamp({1,1});
         tools->button(Canvas::Paint)->click();
     });
     connect(palette,&QComboBox::currentIndexChanged,this,[this]{updateFieldItems(); updateBrush();});
+    connect(overlay,&QButtonGroup::idClicked,this,[this]{isolateTerrain->setChecked(false);});
     connect(overlay,&QButtonGroup::idToggled,this,[this](int,bool on){if (on) updateMarks();});
     auto resetStamp=[this]{stamp.clear();updateBrush();};
     connect(bank,&QComboBox::currentIndexChanged,this,resetStamp);
@@ -1691,7 +1797,11 @@ void Editor::refresh(bool newProject,bool keepScript)
         atlas->select({-1,-1});
     }
     if (!sameSheet) brush=0;
-    if (baseline.terrain!=m.terrain) terrain->setCurrentIndex(-1);
+    if (baseline.terrain!=m.terrain) {
+        QSignalBlocker guard(terrain);
+        terrain->setCurrentIndex(-1);
+        isolateTerrain->setChecked(false);
+    }
     baseline = m;
     smallerLayout=project.extensionTarget(false);
     largerLayout=project.extensionTarget(true);
@@ -2036,6 +2146,181 @@ QString Editor::eventKey() const
     return it?it->data(1,Qt::UserRole+1).toString():missingEvent;
 }
 
+void Editor::changeAttributes(const Layout &next,int index)
+{
+    if (painting || previewing || !project.mapSources.terrainRecords.contains(project.map.terrain)) return;
+    auto snapshot=[](const Layout &m){
+        Layout data;
+        data.attributes=m.attributes;
+        data.grid=m.grid;
+        data.otherGrids=m.otherGrids;
+        return data;
+    };
+    edits.push(new Stroke([this,prior=snapshot(project.map),after=snapshot(next),index,old=terrain->currentIndex()](bool redo){
+        const auto &state=redo?after:prior;
+        auto &map=project.map;
+        map.attributes=state.attributes;
+        map.grid=state.grid;
+        map.otherGrids=state.otherGrids;
+        updateEvents();
+        terrain->setCurrentIndex(redo?index:old);
+        refreshAttributeSelection();
+        updateDirty();
+        updateInfo(canvas->selected());
+    }));
+}
+
+void Editor::refreshAttributeSelection()
+{
+    auto layout=static_cast<QGridLayout*>(terrainKeys->layout());
+    int index=terrain->currentIndex();
+    for (int i=0;i<layout->count();++i) {
+        auto panel=layout->itemAt(i)->widget();
+        static_cast<AttributeRow*>(panel)->key->setChecked(i==index);
+        panel->setAutoFillBackground(i==index);
+        if (i==index) {
+            auto scroll=findChild<QScrollArea*>("attributeScroll");
+            QTimer::singleShot(0,panel,[this,panel,scroll,index]{
+                if (!panel->isHidden() && terrain->currentIndex()==index)
+                    scroll->ensureWidgetVisible(panel,1,4);
+            });
+        }
+    }
+    deleteAttribute->setEnabled(index>0 && !previewing && project.mapSources.terrainRecords.contains(project.map.terrain));
+    isolateTerrain->setEnabled(index>=0);
+    updateMarks();
+}
+
+QWidget *Editor::makeAttributeRow(int i,Terrain attr,bool editable,int count,QStringListModel *model)
+{
+    auto panel=new AttributeRow;
+    auto background=panel->palette();
+    background.setColor(QPalette::Window,QColor("#cdece2"));
+    panel->setPalette(background);
+    panel->setObjectName("attributeRow"+number(i));
+    auto grid=new QGridLayout(panel);
+    grid->setContentsMargins(1,2,2,3);
+    grid->setHorizontalSpacing(4);
+    grid->setVerticalSpacing(2);
+    auto key=panel->key;
+    key->setObjectName("attributeIndex"+number(i));
+    key->setText(number(i));
+    key->setCheckable(true);
+    key->setToolTip(terrain->itemText(i)+"\n"+t("%1 cells").arg(count));
+    QStringList colors;
+    if (attr.blocked) colors<<"#ffa7a7";
+    if (attr.water) colors<<"#98d6fa";
+    if (!attr.step.isEmpty()) colors<<"#dcc1ff";
+    if (!attr.interact.isEmpty()) colors<<"#ffe28b";
+    if (colors.isEmpty()) colors<<"#a8ebc2";
+    QString fill=colors.first();
+    if (colors.size()>1) {
+        fill="qlineargradient(x1:0,y1:0,x2:0,y2:1";
+        for (int k=0;k<colors.size();++k)
+            fill+=QString(",stop:%1 %2,stop:%3 %2").arg(double(k)/colors.size()).arg(colors[k])
+                    .arg((k+0.999)/colors.size());
+        fill+=")";
+    }
+    key->setStyleSheet("QToolButton{background:"+fill+";color:#142e28;border:1px solid #849c96;"
+                       "font-weight:bold;padding:0}QToolButton:checked{border:3px solid #145d4f}"
+                       "QToolButton:hover{border:2px solid #145d4f}");
+    int side=qMax(36,fontMetrics().horizontalAdvance("255")+12);
+    key->setFixedSize(side,side);
+    grid->addWidget(key,0,0,3,1,Qt::AlignTop);
+    connect(key,&QToolButton::clicked,this,[this,i,key]{
+        terrain->setCurrentIndex(i);
+        key->setChecked(true);
+        if (!previewing) emit terrain->activated(i);
+        if (!showIndices->property("chosen").toBool()) showIndices->setChecked(true);
+        isolateTerrain->setChecked(true);
+        updateMarks();
+    });
+    auto toggle=[&](QString name,int col,bool on){
+        auto box=new QCheckBox(t(name));
+        box->setObjectName("attribute"+name+number(i));
+        box->setChecked(on);
+        box->setEnabled(editable);
+        grid->addWidget(box,0,col);
+        return box;
+    };
+    auto blocked=toggle("Blocked",1,attr.blocked);
+    auto water=toggle("Water",2,attr.water);
+    auto step=toggle("Step",3,!attr.step.isEmpty());
+    auto modify=[this,i,attr,panel](Terrain value){
+        if (value==attr || previewing || !panel->parent() || panel->isHidden()) return;
+        auto next=project.map;
+        next.attributes[i]=value;
+        changeAttributes(next,i);
+    };
+    connect(blocked,&QCheckBox::clicked,panel,[modify,attr](bool on) mutable {
+        auto v=attr; v.blocked=on; modify(v);
+    });
+    connect(water,&QCheckBox::clicked,panel,[modify,attr](bool on) mutable {
+        auto v=attr; v.water=on; modify(v);
+    });
+    auto script=[&](bool stepping,int line){
+        auto binding=stepping?attr.step:attr.interact;
+        auto title=new QLabel(t(stepping?"Step":"Use"));
+        title->setAttribute(Qt::WA_TransparentForMouseEvents);
+        auto combo=new TerrainPicker(model);
+        combo->setObjectName(QString(stepping?"stepScript":"useScript")+number(i));
+        combo->setEditable(true);
+        combo->setInsertPolicy(QComboBox::NoInsert);
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Fixed);
+        combo->addItem(shortScript(binding));
+        combo->lineEdit()->setPlaceholderText(t("Search scripts"));
+        combo->lineEdit()->setCursorPosition(0);
+        combo->setToolTip(binding.isEmpty()?t("Empty clears the trigger"):binding);
+        combo->completer()->setFilterMode(Qt::MatchContains);
+        combo->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+        combo->setEnabled(editable);
+        auto layout=new QHBoxLayout;
+        layout->setSpacing(3);
+        layout->addWidget(title);
+        layout->addWidget(combo,1);
+        grid->addLayout(layout,line,1,1,3);
+        auto apply=[=]{
+            if (panel->isHidden()) return;
+            auto text=combo->currentText().trimmed();
+            int n=model->stringList().indexOf(shortScript(text));
+            if (n<0) {
+                status->setText(t("No matching script"));
+                combo->setEditText(shortScript(binding));
+                return;
+            }
+            auto value=attr;
+            (stepping?value.step:value.interact)=n?project.scripts().value(n-1):QString();
+            modify(value);
+            if (stepping && !n) {
+                step->setChecked(false);
+                title->hide();
+                combo->hide();
+            }
+        };
+        connect(combo,&QComboBox::activated,panel,apply);
+        connect(combo->lineEdit(),&QLineEdit::returnPressed,panel,apply);
+        if (stepping) {
+            title->setVisible(step->isChecked());
+            combo->setVisible(step->isChecked());
+            connect(step,&QCheckBox::clicked,panel,[=](bool on){
+                title->setVisible(on);
+                combo->setVisible(on);
+                if (on) {combo->setFocus(); combo->showPopup();}
+                else {auto value=attr; value.step.clear(); modify(value);}
+            });
+            connect(combo->lineEdit(),&QLineEdit::editingFinished,panel,[=]{
+                if (binding.isEmpty() && !combo->view()->isVisible() && combo->currentText().isEmpty()) {
+                    step->setChecked(false); title->hide(); combo->hide();
+                }
+            });
+        }
+    };
+    script(true,1);
+    script(false,2);
+    return panel;
+}
+
 void Editor::updateEvents()
 {
     const auto &m = displayed();
@@ -2048,11 +2333,31 @@ void Editor::updateEvents()
     setEvent->setEnabled(!m.grid.isEmpty() && !previewing);
     for (auto key:{"unbindRow","unbindEvent"}) findChild<QPushButton*>(key)->setEnabled(setEvent->isEnabled());
     auto keys=static_cast<QGridLayout*>(terrainKeys->layout());
-    while (auto item=keys->takeAt(0)) {
+    auto model=terrainKeys->findChild<QStringListModel*>("attributeScripts");
+    if (!model) {
+        model=new QStringListModel(terrainKeys);
+        model->setObjectName("attributeScripts");
+    }
+    QStringList names{QString()};
+    for (const auto &symbol:project.scripts()) names.append(shortScript(symbol));
+    if (names!=model->stringList()) model->setStringList(names);
+    if (terrainScript->model()!=model) {
+        terrainScript->setModel(model);
+        terrainScript->completer()->setFilterMode(Qt::MatchContains);
+        terrainScript->completer()->setCaseSensitivity(Qt::CaseInsensitive);
+    }
+    terrainScript->setEnabled(!m.grid.isEmpty() && !previewing);
+    terrainAction->setEnabled(!m.grid.isEmpty() && !previewing);
+    const bool editable=!previewing && project.mapSources.terrainRecords.contains(m.terrain);
+    const QString labels=t("Water")+t("Blocked")+t("Step")+t("Use")+t("Search scripts");
+    auto removeRow=[&](int i){
+        auto item=keys->takeAt(i);
         item->widget()->hide();
         item->widget()->deleteLater();
         delete item;
-    }
+    };
+    while (keys->count()>m.attributes.size()) removeRow(keys->count()-1);
+    addAttribute->setEnabled(editable && !m.attributes.isEmpty() && m.attributes.size()<256);
     terrain->clear();
     terrain->setEnabled(!m.grid.isEmpty() && !previewing);
     events->clear();
@@ -2068,24 +2373,18 @@ void Editor::updateEvents()
         if (!attr.step.isEmpty()) desc+=" · "+t("Step")+" "+shortScript(attr.step).section('_',0,0);
         if (!attr.interact.isEmpty()) desc+=" · "+t("Use")+" "+shortScript(attr.interact).section('_',0,0);
         terrain->addItem(number(i)+"  "+desc);
-        auto key=new QToolButton;
-        QString letters;
-        if (attr.blocked) letters+="B";
-        if (attr.water) letters+="W";
-        if (!attr.step.isEmpty()) letters+="S";
-        if (!attr.interact.isEmpty()) letters+="A";
-        key->setText(number(i)+(letters.isEmpty()?QString():" "+letters));
-        key->setToolTip(terrain->itemText(i)+"\n"+attr.step+"\n"+attr.interact);
-        const QString color=!attr.interact.isEmpty()?"#ffe28b":!attr.step.isEmpty()?"#dcc1ff":
-            attr.water?"#98d6fa":attr.blocked?"#ffa7a7":"#a8ebc2";
-        key->setStyleSheet("QToolButton{background:"+color+";color:#142e28;border:1px solid #849c96;padding:3px} QToolButton:hover{border:2px solid #145d4f}");
-        key->setEnabled(!previewing);
-        key->setMinimumWidth(30);
-        keys->addWidget(key,i/6,i%6);
-        connect(key,&QToolButton::clicked,this,[this,i]{
-            terrain->setCurrentIndex(i);
-            emit terrain->activated(i);
-        });
+        const QVariantList state{labels,editable,attr.blocked,attr.water,attr.step,attr.interact,counts[i]};
+        auto oldPanel=i<keys->count()?keys->itemAt(i)->widget():nullptr;
+        if (!oldPanel || oldPanel->property("state").toList()!=state) {
+            auto panel=makeAttributeRow(i,attr,editable,counts[i],model);
+            panel->setProperty("state",state);
+            if (oldPanel) {
+                delete keys->replaceWidget(oldPanel,panel);
+                oldPanel->hide();
+                oldPanel->deleteLater();
+            } else keys->addWidget(panel,i,0);
+            panel->show();
+        }
         auto addEvent = [&](const QString &symbol, const QString &kind) {
             if (symbol.isEmpty() || first[i]<0) return;
             auto item = new QTreeWidgetItem(events,{number(i)+" "+t(kind),shortScript(symbol)});
@@ -2112,6 +2411,7 @@ void Editor::updateEvents()
     }
     missingEvent=restore?QString():previous;
     if (old>=0 && old<terrain->count()) terrain->setCurrentIndex(old);
+    refreshAttributeSelection();
     eventInfo->setText(m.grid.isEmpty()?t("No terrain grid"):t("Double-click a trigger to read its script."));
     if (canvas->inBounds(canvas->selected())) inspect(canvas->selected());
 }
@@ -2121,6 +2421,10 @@ void Editor::inspect(QPoint pos,bool reveal)
     if (!canvas->inBounds(pos)) return;
     canvas->select(pos);
     updateInfo(pos);
+    if (reveal && !displayed().grid.isEmpty()) {
+        terrain->setCurrentIndex(displayed().grid.at(pos.y()*displayed().width+pos.x()));
+        refreshAttributeSelection();
+    }
     for (const auto &marker:canvas->fieldMarkers()) if (marker.tiles().contains(pos*8)) {
         eventInfo->setText(t("Field items")+" · "+t("Blocked")+" · "+marker.action);
         if (marker.script.isEmpty() && eventKey().startsWith("field/")) events->setCurrentItem(nullptr);
@@ -2177,6 +2481,11 @@ void Editor::updateInfo(QPoint pos)
 void Editor::updateLayer()
 {
     const bool isTerrain=active()==-1;
+    for (auto w:QList<QWidget*>{tileMode->parentWidget(),brushInfo,sheet,assetInfo}) w->setVisible(!isTerrain);
+    if (!tilesDock->isFloating()) {
+        if (isTerrain) tilesDock->setMaximumHeight(tilesDock->minimumSizeHint().height()+8);
+        else tilesDock->setMaximumHeight(QWIDGETSIZE_MAX);
+    }
     if (stampLayer!=active()) stamp.clear();
     updateBrush();
     if (isTerrain && !overlay->checkedId() && !editorSettings().contains("ui/overlay")) overlay->button(4)->setChecked(true);
@@ -2214,6 +2523,19 @@ void Editor::updateMarks()
     const auto &m = displayed();
     const int mode=overlay->checkedId();
     canvas->fishingLabels.clear();
+    if (isolateTerrain && isolateTerrain->isChecked() && terrain->currentIndex()>=0 && !m.grid.isEmpty()) {
+        const int index=terrain->currentIndex();
+        QImage image(m.width,m.height,QImage::Format_ARGB32);
+        image.fill(Qt::transparent);
+        QByteArray flags(m.grid.size(),0);
+        for (int i=0;i<m.grid.size();++i) if (m.grid.at(i)==index) {
+            image.setPixel(i%m.width,i/m.width,qRgba(5,65,83,182));
+            flags[i]=1;
+        }
+        if (!showIndices->isChecked()) flags.clear();
+        canvas->setMarks(image,flags,index,showIndices->isChecked()?m.grid:QVector<int>());
+        return;
+    }
     if (mode==5) {
         QImage image(m.width,m.height,QImage::Format_ARGB32);
         image.fill(Qt::transparent);
@@ -2229,13 +2551,15 @@ void Editor::updateMarks()
         canvas->setMarks(image);
         return;
     }
-    if (m.grid.isEmpty() || mode==0) {canvas->setMarks({});return;}
+    const bool numbered=showIndices && showIndices->isChecked();
+    if (m.grid.isEmpty() || (mode==0 && !numbered)) {canvas->setMarks({});return;}
     QImage mask(m.width,m.height,QImage::Format_ARGB32);
     mask.fill(Qt::transparent);
     QByteArray flags(m.grid.size(),0);
     for (int i=0; i<m.grid.size(); ++i) {
         const auto &a=m.attributes.at(m.grid.at(i));
         QRgb color=0;
+        if (numbered && (mode==0 || mode==4)) flags[i]=1;
         if ((mode==1 || mode==4) && a.blocked) { color=qRgba(211,40,57,126); flags.data()[i]|=1; }
         if ((mode==3 || mode==4) && a.water) { color=qRgba(27,105,223,148); flags.data()[i]|=2; }
         if (mode==2 || mode==4) {
@@ -2255,7 +2579,7 @@ void Editor::updateMarks()
                 mask.setPixel(x,y,0);
             }
     }
-    canvas->setMarks(mask,flags);
+    canvas->setMarks(mask,flags,-1,numbered?m.grid:QVector<int>());
 }
 
 void Editor::centerAt(QPoint p)
@@ -2359,9 +2683,29 @@ void Editor::apply(QPoint p,Canvas::Tool mode)
         status->setText(t("Select one tile to fill"));
         return;
     }
-    const int next=z<0 ? terrain->currentIndex() : mode==Canvas::Erase ? NoTile :
+    int next=z<0 ? terrain->currentIndex() : mode==Canvas::Erase ? NoTile :
         stamp.size()==1?stamp.first():
         brush|(bank->currentData().toInt()<<12)|(flipX->isChecked()<<10)|(flipY->isChecked()<<11);
+    if (z<0 && terrainAction->currentIndex()>0) {
+        Terrain entry=m.attributes[old];
+        const int op=terrainAction->currentIndex();
+        const bool enable=op%2;
+        if (op<=2) entry.blocked=enable;
+        else if (op<=4) entry.water=enable;
+        else {
+            auto &target=op<=6?entry.step:entry.interact;
+            target.clear();
+            if (enable) {
+                auto text=shortScript(terrainScript->currentText().trimmed());
+                int match=terrainScript->findText(text);
+                if (match<=0) {status->setText(t("No matching script"));return;}
+                target=project.scripts().value(match-1);
+            }
+        }
+        if (entry==m.attributes.at(old)) return;
+        next=project.eventIndex(entry);
+        if (next<0) {status->setText(t("Cannot extend terrain table"));return;}
+    }
     if (next<0 || old==next) return;
     auto write=[&](int i){
         if (!before.contains(i)) before.insert(i,value(z,i));
@@ -2390,10 +2734,21 @@ void Editor::finish()
     const int z=strokeLayer;
     QHash<int,int> after;
     for (auto it=before.cbegin();it!=before.cend();++it) after.insert(it.key(),value(z,it.key()));
-    edits.push(new Stroke([this,z,after,prior=before](bool redo){
+    const auto extra=z<0 && originalCount>=0?project.map.attributes.mid(originalCount):QVector<Terrain>();
+    edits.push(new Stroke([this,z,after,prior=before,extra,oldCount=originalCount](bool redo){
+        if (!extra.isEmpty()) {
+            project.map.attributes.resize(oldCount);
+            if (redo) project.map.attributes+=extra;
+        }
         const auto &data=redo?after:prior;
         for (auto it=data.cbegin();it!=data.cend();++it) assign(z,it.key(),it.value());
-        if (z<0) updateEvents();
+        if (z<0) {
+            updateEvents();
+            if (terrainAction->currentIndex()>0 && canvas->inBounds(canvas->selected())) {
+                auto p=canvas->selected();
+                terrain->setCurrentIndex(project.map.grid.value(p.y()*project.map.width+p.x()));
+            }
+        }
         updateDirty();
         updateInfo(canvas->selected());
         queueRender();
@@ -2403,7 +2758,10 @@ void Editor::finish()
 
 bool Editor::dirty(int channel) const
 {
-    return channel<0?baseline.grid!=project.map.grid:baseline.cells[channel]!=project.map.cells[channel];
+    if (channel>=0) return baseline.cells[channel]!=project.map.cells[channel];
+    return baseline.grid!=project.map.grid || baseline.otherGrids!=project.map.otherGrids ||
+           (project.mapSources.terrainRecords.contains(project.map.terrain) &&
+            baseline.attributes!=project.map.attributes);
 }
 
 void Editor::changeField(QString slot,QString kind,int season,QPoint pos)
@@ -2466,7 +2824,11 @@ bool Editor::save(bool keepScript)
         for (int channel=-1;channel<3;++channel) {
             if (!dirty(channel)) continue;
             project.save(channel);
-            if (channel==-1) baseline.grid=m.grid;
+            if (channel==-1) {
+                baseline.grid=m.grid;
+                baseline.attributes=m.attributes;
+                baseline.otherGrids=m.otherGrids;
+            }
             else baseline.cells[channel]=m.cells[channel];
             updateDirty();
         }

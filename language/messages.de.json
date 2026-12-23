@@ -1,4 +1,10 @@
 {
+  "Only selected index": "Nur Auswahl",
+  "Indices": "Nummern",
+  "Add attribute": "Attribut hinzufügen",
+  "Delete attribute": "Attribut löschen",
+  "Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.": "Nr. %1 löschen? Betroffene Felder erhalten Nr. 0. Höhere Nummern rücken in allen verknüpften Karten und Regionen auf.",
+  "By index": "Nach Index",
   "No scheduled visitors on this map": "Keine geplanten Besuche auf dieser Karte",
   "Town map": "Stadtplan",
   "Farm map": "Hofkarte",

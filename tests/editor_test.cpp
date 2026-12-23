@@ -1790,6 +1790,56 @@ private slots:
         }
     }
 
+    void terrainBrush()
+    {
+        const auto root=qEnvironmentVariable("FOMT_SOURCE");
+        if (!QFileInfo::exists(root+"/data/maps/barn/layouts/upgrade_1/terrain.json"))
+            QSKIP("Legacy terrain");
+        Editor ui("en");
+        QVERIFY(ui.openProject(root,"jp","barn_upgrade_1"));
+        ui.show();
+        auto canvas=ui.findChild<Canvas*>("canvas");
+        auto action=ui.findChild<QComboBox*>("terrainAction");
+        auto index=ui.findChild<QComboBox*>("terrain");
+        auto scroll=ui.findChild<QScrollArea*>("attributeScroll");
+        auto save=ui.findChild<QPushButton*>("save");
+        QVERIFY(canvas && action && index && scroll && save);
+        const int count=index->count();
+        auto cell=[&](Canvas::Tool tool){
+            emit canvas->startEdit();
+            emit canvas->applyTool({0,0},tool);
+            emit canvas->finishEdit();
+        };
+        cell(Canvas::Inspect);
+        const auto id=index->currentIndex();
+        QVERIFY(id>=0);
+        auto key=scroll->widget()->layout()->itemAt(id)->widget()->findChild<QToolButton*>();
+        QVERIFY(key->isChecked());
+        key->click();
+        QCOMPARE(canvas->isolatedIndex(),id);
+        auto brush=[&](int op){
+            action->setCurrentIndex(op);
+            emit action->activated(op);
+            cell(Canvas::Paint);
+        };
+        brush(3);
+        QCOMPARE(index->count(),count+1);
+        QVERIFY(save->isEnabled());
+        brush(4);
+        QCOMPARE(index->currentIndex(),id);
+        QCOMPARE(index->count(),count+1);
+        auto undo=ui.findChild<QPushButton*>("undo");
+        QVERIFY(undo);
+        undo->click();
+        undo->click();
+        QCOMPARE(index->count(),count);
+        QVERIFY(!save->isEnabled());
+        ui.findChild<QPushButton*>("addAttribute")->click();
+        QCOMPARE(index->count(),count+1);
+        QVERIFY(save->isEnabled());
+        undo->click();
+        QVERIFY(!save->isEnabled());
+    }
     void dayTracks()
     {
         const QString root=qEnvironmentVariable("FOMT_SOURCE");
@@ -2141,7 +2191,9 @@ private slots:
             QCOMPARE(layer->checkedId(),3);
             QVERIFY(!bg2->isChecked());
             QCOMPARE(modes->checkedId(),2);
-            QVERIFY(atlas->isVisible() && events->isVisible());
+            // The terrain layer gives the former atlas space to the attribute rows.
+            QVERIFY(!atlas->isVisible() && events->isVisible());
+            QVERIFY(editor.findChild<QScrollArea*>("attributeScroll")->isVisible());
             QCOMPARE(sceneList->topLevelItem(2)->checkState(0),Qt::Checked);
             QCOMPARE(sceneList->topLevelItem(4)->checkState(0),Qt::Checked);
             QCOMPARE(browser->horizontalScrollBar()->value(),x);

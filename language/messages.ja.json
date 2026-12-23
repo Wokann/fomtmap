@@ -1,4 +1,10 @@
 {
+  "Only selected index": "選択のみ",
+  "Indices": "番号",
+  "Add attribute": "属性を追加",
+  "Delete attribute": "属性を削除",
+  "Delete #%1? Its cells will use #0. Higher indices will shift down across all shared layouts and regions.": "#%1 を削除しますか？ 使用中のマスを #0 に戻し、すべての共有マップと地域で後続の番号を詰めます。",
+  "By index": "番号で描画",
   "No scheduled visitors on this map": "このマップに訪れる予定の人物はいません",
   "Town map": "町の地図",
   "Farm map": "牧場の地図",
