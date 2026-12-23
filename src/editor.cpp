@@ -210,7 +210,7 @@ Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
             row=choice->data().toInt();
         }
         auto catalog=findChild<QTabWidget*>("catalog");
-        catalog->setCurrentIndex(2);
+        if (project.schedules.isEmpty()) catalog->setCurrentIndex(2);
         if (auto item=routes->topLevelItem(row); item && item->isHidden()) {
             search->clear();
             if (item->isHidden()) {
@@ -222,6 +222,7 @@ Editor::Editor(const QString &language, QWidget *parent) : QMainWindow(parent)
             }
         }
         showNpc(row);
+        if (!project.schedules.isEmpty()) timeline();
     });
     for (auto b : {backButton, saveButton, undoButton, redoButton}) b->setEnabled(false);
     connect(&edits, &QUndoStack::canUndoChanged,this,&Editor::editActions);
@@ -498,6 +499,13 @@ QWidget *Editor::browser()
     auto scheduleEditor=button("Edit schedule","editSchedule");
     scheduleEditor->setEnabled(false);
     npcBox->addWidget(row({scheduleEditor,routeEditor}));
+    auto timelineButton=button("Day timeline","timeline");
+    timelineButton->setEnabled(false);
+    npcBox->addWidget(timelineButton);
+    connect(timelineButton,&QPushButton::clicked,this,&Editor::timeline);
+    connect(routes,&QTreeWidget::currentItemChanged,this,[this,timelineButton](QTreeWidgetItem *item){
+        timelineButton->setEnabled(item && project.schedules.contains(item->data(0,Qt::UserRole+4).toString()));
+    });
     connect(scheduleEditor,&QPushButton::clicked,this,&Editor::editSchedule);
     connect(routes,&QTreeWidget::currentItemChanged,this,[this,scheduleEditor](QTreeWidgetItem *item){
         scheduleEditor->setEnabled(item && project.schedules.contains(item->data(0,Qt::UserRole+4).toString()));
@@ -792,6 +800,32 @@ QWidget *Editor::sourcePane()
     titleBar->setObjectName("scriptHeader");
     titleBar->setStyleSheet("#scriptHeader {background:#e7efeb}");
     scriptDock->setTitleBarWidget(titleBar);
+    bottomTabs=new QTabBar;
+    bottomTabs->setObjectName("bottomTabs");
+    bottomTabs->addTab("");
+    bottomTabs->addTab("");
+    translations.append([this]{
+        bottomTabs->setTabText(0,t("Script"));
+        bottomTabs->setTabText(1,t("NPC schedule"));
+    });
+    heading->addWidget(bottomTabs);
+    connect(bottomTabs,&QTabBar::currentChanged,this,[this](int index){
+        if (index==1 && (bottomViews->count()==1 || bottomViews->widget(1)->property("map")!=project.map.name)) timeline();
+        if (index==1 && bottomViews->count()==1) {
+            bottomTabs->setCurrentIndex(0);
+            status->setText(t("Select an NPC first"));
+            return;
+        }
+        const int page=bottomTabs->currentIndex();
+        workspace->setCorner(Qt::BottomLeftCorner,page?Qt::BottomDockWidgetArea:Qt::LeftDockWidgetArea);
+        workspace->setCorner(Qt::BottomRightCorner,page?Qt::BottomDockWidgetArea:Qt::RightDockWidgetArea);
+        if (page==1) mainPlayer->pause();
+        bottomViews->setCurrentIndex(page);
+        mapViews->setCurrentIndex(page);
+        if (!page) if (auto play=bottomViews->findChild<QPushButton*>("timelinePlay")) play->setChecked(false);
+        expandScript->setEnabled(!page);
+        workspace->resizeDocks({scriptDock},{page?405:230},Qt::Vertical);
+    });
     sourceTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     heading->addWidget(sourceTitle,1);
     for (auto control:{jumpBack,sourceBack,external,expand,undock,close}) heading->addWidget(control);
@@ -1338,6 +1372,7 @@ bool Editor::openProject(const QString &folder,const QString &region,const QStri
         Project p;
         p.open(folder,region,localization);
         p.load(map.isEmpty() ? p.names.value(0) : map);
+        clearTimeline();
         project = std::move(p);
     } catch (const std::exception &e) {
         showError(QString::fromUtf8(e.what()));
@@ -1396,6 +1431,7 @@ bool Editor::switchRegion(const QString &region,const QString &localization)
         showError(QString::fromUtf8(e.what()));
         return false;
     }
+    clearTimeline();
     project=std::move(next);
     const QSignalBlocker regionGuard(regionBox);
     regionBox->setCurrentText(project.region.toUpper());
@@ -1491,7 +1527,10 @@ bool Editor::navigate(const QString &name, bool remember,bool keepScript)
         showError(QString::fromUtf8(e.what()));
         return false;
     }
+    const bool day=bottomTabs->currentIndex()==1;
+    if (day) clearTimeline();
     refresh(false,keepScript);
+    if (day) bottomTabs->setCurrentIndex(1);
     return true;
 }
 
@@ -1566,6 +1605,7 @@ void Editor::refresh(bool newProject,bool keepScript)
     refreshCalendar();
     prepareSeason();
     loadRoutes();
+    findChild<QTabWidget*>("catalog")->setTabVisible(2,project.schedules.isEmpty());
     loadFieldItems();
     for (const auto &symbol:scenes.unavailable) {
         const QString warning="Unresolved patch: "+symbol;
@@ -1924,6 +1964,7 @@ void Editor::updateMaps()
 
 void Editor::displayScript(const QString &symbol, bool remember)
 {
+    if (!autoScript) bottomTabs->setCurrentIndex(0);
     QString name = symbol.trimmed();
     const auto targets = project.scripts();
     if (!targets.contains(name)) {

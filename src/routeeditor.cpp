@@ -461,8 +461,18 @@ QWidget *Editor::scheduleBrowser()
 void Editor::editSchedule()
 {
     const auto item=routes->currentItem();
-    if (!item || !closeRoute()) return;
-    const auto name=item->data(0,Qt::UserRole+4).toString();
+    auto browser=findChild<QTabWidget*>("scheduleBrowser");
+    if (!item || !browser) return;
+    auto displayed=browser->findChild<QTreeWidget*>("npcEntries");
+    editScheduleFor(item->data(0,Qt::UserRole+4).toString(),
+                    browser->findChild<QComboBox*>("npcTables")->currentIndex(),
+                    displayed->indexOfTopLevelItem(displayed->currentItem()),
+                    browser->currentIndex()==1?browser->findChild<QComboBox*>("npcPaths")->currentIndex():-1);
+}
+
+void Editor::editScheduleFor(QString name,int schedule,int index,int preferredPath)
+{
+    if (!closeRoute()) return;
     const auto npc=project.schedules.value(name);
     if (npc.tables.isEmpty()) return;
     QDialog dialog(this);
@@ -497,8 +507,7 @@ void Editor::editSchedule()
         for (int i=0;i<rows.size();++i) {
             const auto &row=rows[i];
             entry.addItem(QString("#%1  %2   →   #%3").arg(i).arg(clock(row.minute).toString("HH:mm")).arg(row.path));
-            if (row.path==item->data(0,Qt::UserRole+6).toInt() && row.minute==item->data(0,Qt::UserRole+1).toInt())
-                entry.setCurrentIndex(i);
+
         }
         select();
     };
@@ -530,16 +539,12 @@ void Editor::editSchedule()
     };
     connect(&path,&QComboBox::currentIndexChanged,&dialog,inspect);
     inspect();
-    table.setCurrentIndex(item->data(0,Qt::UserRole+10).toStringList().value(0).toInt());
+    table.setCurrentIndex(qMax(0,schedule));
     connect(&table,&QComboBox::currentIndexChanged,&dialog,fill);
     connect(&entry,&QComboBox::currentIndexChanged,&dialog,select);
     fill();
-    if (auto browser=findChild<QTabWidget*>("scheduleBrowser")) {
-        table.setCurrentIndex(browser->findChild<QComboBox*>("npcTables")->currentIndex());
-        auto displayed=browser->findChild<QTreeWidget*>("npcEntries");
-        if (displayed->currentItem()) entry.setCurrentIndex(displayed->indexOfTopLevelItem(displayed->currentItem()));
-        if (browser->currentIndex()==1) path.setCurrentIndex(browser->findChild<QComboBox*>("npcPaths")->currentIndex());
-    }
+    if (index>=0) entry.setCurrentIndex(index);
+    if (preferredPath>=0) path.setCurrentIndex(preferredPath);
     QDialogButtonBox buttons(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);

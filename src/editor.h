@@ -24,6 +24,7 @@ class QTreeWidget;
 class QTreeWidgetItem;
 class QScrollArea;
 class QTabWidget;
+class QTabBar;
 class QPlainTextEdit;
 class QSplitter;
 class QStackedWidget;
@@ -46,6 +47,9 @@ private:
     QList<std::function<void()>> translations;
     QMainWindow *workspace = nullptr;
     QStackedWidget *workViews;
+    QStackedWidget *mapViews,*bottomViews;
+    QTabBar *bottomTabs;
+    void clearTimeline();
     QSplitter *scriptView;
     QWidget *scriptHeader, *catalogPanel;
     QPushButton *expandScript;
@@ -156,7 +160,9 @@ private:
     void editRoute();
     void openRouteItem(QTreeWidgetItem *item);
     void editSchedule();
+    void editScheduleFor(QString name,int schedule,int index,int preferredPath=-1);
     QWidget *scheduleBrowser();
+    void timeline();
     SourceEdit::Position pendingPosition;
     int pendingCursor=-1;
     QString missingEvent;

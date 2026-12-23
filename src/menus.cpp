@@ -64,7 +64,7 @@ void Editor::buildWorkspace()
     workspace=new QMainWindow;
     workspace->setObjectName("mapWorkspace");
     workspace->setDockOptions(QMainWindow::AllowNestedDocks|QMainWindow::AllowTabbedDocks|
-                              QMainWindow::AnimatedDocks|QMainWindow::GroupedDragging);
+                              QMainWindow::GroupedDragging);
     workspace->setCorner(Qt::BottomLeftCorner,Qt::LeftDockWidgetArea);
     workspace->setCorner(Qt::BottomRightCorner,Qt::RightDockWidgetArea);
     auto make=[this](QString id,QString title){
@@ -88,9 +88,13 @@ void Editor::buildWorkspace()
     overlayBar=toolbar("overlayBar","Overlay");
     displayBar=toolbar("displayBar","Display tools");
     catalogDock->setWidget(catalogPanel=browser());
-    workspace->setCentralWidget(middle());
+    mapViews=new QStackedWidget;
+    mapViews->addWidget(middle());
+    workspace->setCentralWidget(mapViews);
     tilesDock->setWidget(inspector());
-    scriptDock->setWidget(sourcePanel);
+    bottomViews=new QStackedWidget;
+    bottomViews->addWidget(sourcePanel);
+    scriptDock->setWidget(bottomViews);
     workspace->addDockWidget(Qt::LeftDockWidgetArea,catalogDock);
     workspace->addDockWidget(Qt::RightDockWidgetArea,tilesDock);
     workspace->splitDockWidget(tilesDock,eventsDock,Qt::Vertical);
@@ -130,11 +134,13 @@ void Editor::setScriptExpanded(bool expanded)
         scriptView->setProperty("catalogWidth",catalogPanel->width());
         catalogDock->setWidget(catalogPanel);
         scriptDock->setTitleBarWidget(scriptHeader);
-        scriptDock->setWidget(sourcePanel);
+        bottomViews->insertWidget(0,sourcePanel);
+        bottomViews->setCurrentWidget(sourcePanel);
         workViews->setCurrentWidget(workspace);
         suspendFloats(false);
     }
     for (auto widget:{catalogPanel,scriptHeader,sourcePanel}) widget->show();
+    bottomTabs->setEnabled(!expanded);
     expandScript->setChecked(expanded);
     source->setFocus();
 }

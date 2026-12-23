@@ -29,7 +29,7 @@ add_library(editor STATIC
     src/editor.cpp src/editor.h src/menus.cpp
     src/fielditems.cpp src/workflows.cpp src/registration.cpp src/manage.cpp
     src/actors.cpp src/actors.h
-    src/scheduleroute.cpp src/scheduleroute.h src/npcschedule.cpp src/routeeditor.cpp src/routeplayer.cpp src/routeplayer.h
+    src/scheduleroute.cpp src/scheduleroute.h src/npcschedule.cpp src/timeline.cpp src/routeeditor.cpp src/routeplayer.cpp src/routeplayer.h
     src/language.cpp src/language.h
 )
 target_include_directories(editor PUBLIC src)
@@ -65,7 +65,8 @@ if(BUILD_TESTING)
     target_include_directories(project_test PRIVATE src)
     target_link_libraries(project_test PRIVATE editor)
     add_executable(editor_test tests/editor_test.cpp)
-    copy_catalogs(editor_test)
+    # Both executables share one runtime directory. Only one target stages translations.
+    add_dependencies(editor_test fomtmap)
     target_link_libraries(editor_test PRIVATE editor ${qt}::Test)
     set(FOMT_SOURCE "$ENV{FOMT_SOURCE}" CACHE PATH "Read-only FoMT game source for integration tests")
     add_executable(resources_test tests/resources_test.cpp)
