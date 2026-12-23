@@ -81,6 +81,11 @@ int main(int argc,char **argv)
             check(QFile::copy(game.root+'/'+file,path),"copy");
         };
         for (const QString file : {"src/map_data.cc","src/graphics.c","src/map_terrain.cc"}) clone(file);
+        if (!game.mapSources.registry.isEmpty()) {
+            clone(game.mapSources.registry);
+            clone("include/map_selection.h");
+            for (const auto &path:game.mapSources.layoutPaths) clone(path);
+        }
         check(QDir().mkpath(tmp.filePath("data/scripts")),"script dir");
         for (const auto &file : QDir(game.root+"/data/maps").entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
             const auto base="data/maps/"+file+'/';

@@ -2,6 +2,10 @@
 
 #include <QDirIterator>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
 #include <QRegularExpression>
 #include <stdexcept>
 
@@ -168,7 +172,7 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
               QString::fromLatin1(bytes).contains(Regex(R"(\w*Tilemap\w*\s*\[\s*\]\s*(?:ALIGN\(\d+\)\s*)?=)")))) continue;
         const auto unit=units.value(file,file);
         auto text=active(bytes,file);
-        if (layout.match(text).hasMatch()) {
+        if (layout.match(text).hasMatch() || text.contains("\"generated/maps/layouts.inc\"")) {
             if (!layoutFile.isEmpty()) fail("Multiple layout registries: "+layoutFile+", "+file);
             layoutFile=file;
             layouts=text;
@@ -204,4 +208,69 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
             sceneTiles+=it.next().captured()+'\n';
     }
     terrainIncludes.removeDuplicates();
+    const QString path="data/maps/registry.json";
+    if (!QFileInfo::exists(root+'/'+path)) {
+        static const Regex legacy(R"re(#\s*include\s+"data/maps/([\w/-]+)/layout\.inc")re");
+        for (auto it=legacy.globalMatch(layouts);it.hasNext();) {
+            const auto name=it.next().captured(1);
+            layoutNames<<name;
+            layoutPaths.insert(name,"data/maps/"+name+"/layout.inc");
+        }
+        return;
+    }
+    registry=path;
+    const auto table=QJsonDocument::fromJson(input(root,path)).object().value("layouts").toObject();
+    const QString header="include/map_selection.h";
+    const auto source=QString::fromLatin1(input(root,header));
+    static const Regex entry(R"((?m)^\s*(MAP_DATA_[A-Z0-9_]+)\s*=\s*(0x[\da-fA-F]+|\d+)\s*,)");
+    QMap<int,QString> order;
+    for (auto it=entry.globalMatch(source);it.hasNext();) {
+        const auto m=it.next();
+        const auto key=m.captured(1);
+        if (key=="MAP_DATA_COUNT") continue;
+        bool ok=false;
+        const auto index=m.captured(2).toInt(&ok,0);
+        const auto name=key.mid(9).toLower();
+        const auto file=table.value(key).toString();
+        if (!ok || order.contains(index) || layoutPaths.contains(name))
+            fail(header+": invalid or duplicate layout "+key);
+        static const Regex relative(R"(^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.json$)");
+        if (!relative.match(file).hasMatch() || file=="registry.json" || file.endsWith('\n'))
+            fail(path+": missing or invalid path for "+key);
+        order.insert(index,name);
+        layoutPaths.insert(name,"data/maps/"+file);
+    }
+    if (table.isEmpty() || table.size()!=order.size() || order.lastKey()!=order.size()-1)
+        fail(path+": layout IDs do not match "+header);
+    layoutNames=order.values();
+}
+
+QStringList MapSources::fields(const QString &root,const QString &name) const
+{
+    const auto path=layoutPaths.value(name);
+    const auto bytes=input(root,path);
+    if (registry.isEmpty()) {
+        static const Regex separator(R"([\s{},]+)");
+        auto values=active(bytes,path).split(separator,Qt::SkipEmptyParts);
+        if (values.size()!=14) fail("Unexpected layout: "+path);
+        return values;
+    }
+    const auto obj=QJsonDocument::fromJson(bytes).object();
+    auto symbol=[&](const QJsonValue &value,bool nullable=false) {
+        if (nullable && value.isNull()) return QString("nullptr");
+        static const Regex valid("^[A-Za-z_][A-Za-z0-9_]*$");
+        const auto key=value.toString();
+        if (key=="nullptr" || !valid.match(key).hasMatch()) fail(path+": invalid symbol "+key);
+        return key;
+    };
+    const auto palettes=obj.value("palettes").toArray(),layers=obj.value("layers").toArray();
+    const auto attrs=obj.value("terrainAttributes"),grid=obj.value("terrainGrid");
+    const auto environment=obj.value("environment").toString();
+    if (palettes.size()!=2 || layers.size()!=3 || attrs.isNull()!=grid.isNull() ||
+        (environment!="MAP_ENVIRONMENT_INDOOR_RULES" && environment!="MAP_ENVIRONMENT_OUTDOOR_RULES"))
+        fail("Invalid layout: "+path);
+    return {symbol(obj.value("tiles")),symbol(palettes[0]),symbol(palettes[1]),
+            symbol(layers[0],true),symbol(layers[1],true),symbol(layers[2],true),
+            symbol(attrs,true),symbol(grid,true),QString::number(obj.value("width").toInt()),
+            QString::number(obj.value("height").toInt()),environment};
 }

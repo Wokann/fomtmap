@@ -11,6 +11,10 @@ struct MapSources {
     };
     QHash<QString, Resource> graphics;
     QString layoutFile, layouts, sceneTiles;
+    QString registry;
+    QStringList layoutNames;
+    QHash<QString,QString> layoutPaths;
+    QStringList fields(const QString &root,const QString &name) const;
     QStringList terrainIncludes;
     QHash<QString, QString> terrainOwners;
     QStringList tags;

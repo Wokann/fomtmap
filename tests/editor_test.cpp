@@ -950,6 +950,12 @@ private slots:
         };
         for (auto path:{"src/map_data.cc","src/graphics.c","src/map_terrain.cc","include/map_selection.h",
                         "include/constants/maps.h","graphics_file_rules.mk","include/fomt_scripts.h"}) copy(path);
+        if (QFileInfo::exists(game+"/data/maps/registry.json")) {
+            Project source;
+            source.open(game,"jp");
+            copy(source.mapSources.registry);
+            for (const auto &path:source.mapSources.layoutPaths) copy(path);
+        }
         QVERIFY(QDir().mkpath(tmp.filePath("data/scripts")));
         for (QString dir:{"data/maps","graphics/maps"}) {
             QDirIterator iter(game+'/'+dir,{"*.inc","*.bmp","*.pal","*.map"},QDir::Files,QDirIterator::Subdirectories);
@@ -1045,7 +1051,7 @@ private slots:
         QCOMPARE(p.map.height,90);
         p.removeLayout();
         QVERIFY(!p.names.contains("garden"));
-        QVERIFY(QFile::exists(tmp.filePath("data/maps/garden/layout.inc")));
+        QVERIFY(QFile::exists(tmp.filePath(p.mapSources.registry.isEmpty()?"data/maps/garden/layout.inc":"data/maps/garden/layout.json")));
         for (QString path:{"src/map_data.cc","src/graphics.c","src/map_terrain.cc","include/map_selection.h","graphics_file_rules.mk"}) {
             QFile src(game+'/'+path),dst(tmp.filePath(path));
             QVERIFY(src.open(QIODevice::ReadOnly) && dst.open(QIODevice::ReadOnly));
@@ -1312,7 +1318,12 @@ private slots:
         const QByteArray custom="#include \"data/maps/custom/layout.inc\"\n";
         put("src/map_data.cc",farm);
         put("src/map_terrain.cc","#include \"data/maps/farm/terrain.inc\"\n");
-        copy("data/maps/farm/layout.inc");
+        if (QFileInfo::exists(game+"/data/maps/farm/layout.inc")) copy("data/maps/farm/layout.inc");
+        else {
+            Project source;
+            source.open(game,"jp");
+            put("data/maps/farm/layout.inc",source.mapSources.fields(source.root,"farm").join(", ").toLatin1()+", 0, 0, 0");
+        }
         copy("data/maps/farm/terrain.inc");
         for (const auto &name : {"farm_and_tutorial_tiles.bmp","farm_day_and_tutorial_palette.pal",
                                  "farm_night_palette.pal","farm_layer_0.map","farm_layer_1.map","farm_layer_2.map"})
@@ -1438,7 +1449,7 @@ private slots:
         QCOMPARE(readFile(tmp.filePath(schedule)),expectedBytes);
         QCOMPARE(routes->currentItem()->data(0,Qt::UserRole).value<QPolygon>().last(),QPoint(228,165));
         QCOMPARE(routes->currentItem()->data(0,Qt::UserRole).value<QPolygon>().at(2),QPoint(356,165));
-        put("data/maps/custom/layout.inc",readFile(game+"/data/maps/farm/layout.inc"));
+        put("data/maps/custom/layout.inc",readFile(tmp.filePath("data/maps/farm/layout.inc")));
         put("src/map_data.cc","// #include \"data/maps/removed/layout.inc\"\n"+custom+farm);
         put("data/scripts/another_file.mary.c","void Start(void) {\n CallScript(VisitOrchard);\n}\n");
         put("data/scripts/fruit.mary.c","#include \"fruit.mary.h\"\nvoid VisitOrchard(void) {\n}\n");

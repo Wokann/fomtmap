@@ -2035,7 +2035,7 @@ void Editor::updateBrush()
     if (stamp.isEmpty() && !raw) brushInfo->setText(t("Pick a component first"));
     if (!stamp.isEmpty()) brushInfo->setText(number(stampSize.width())+" × "+number(stampSize.height())+"  ·  "+t("Components"));
     const auto refs=project.users(m.tiles);
-    const QString files=QFileInfo(m.tiles).fileName()+"\n"+QFileInfo(m.palettes.value(palette->currentIndex())).fileName();
+    const QString files=project.mapSources.layoutPaths.value(m.name)+"\n"+m.tiles+"\n"+m.palettes.value(palette->currentIndex());
     assetInfo->setText(t("Used by %1 layouts").arg(refs.size())+"  ·  "+QFileInfo(m.tiles).fileName());
     assetInfo->setToolTip(files+"\n"+refs.join("\n"));
 }

@@ -115,6 +115,26 @@ struct Changes {
 
 QByteArray newline(const QByteArray &data) { return data.contains("\r\n")?"\r\n":"\n"; }
 
+// JSON object iteration in Qt sorts keys alphabetically. Keep the game's
+// registry ordered by enum number so an append doesn't rewrite every row.
+QByteArray layoutRegistry(QJsonObject index,const QStringList &names,const QByteArray &previous)
+{
+    const auto entries=index.value("layouts").toObject();
+    if (entries.size()!=names.size()) reject("Layout registry changed");
+    QByteArray rows;
+    for (const auto &name:names) {
+        const auto key="MAP_DATA_"+name.toUpper();
+        const auto value=entries.value(key);
+        if (!value.isString()) reject(key);
+        auto row=QJsonDocument(QJsonObject{{key,value}}).toJson(QJsonDocument::Compact);
+        if (!rows.isEmpty()) rows+=",\n";
+        rows+="        "+row.mid(1,row.size()-2).replace("\":\"","\": \"");
+    }
+    if (index.size()!=1) return QJsonDocument(index).toJson();
+    QByteArray result="{\n    \"layouts\": {\n"+rows+"\n    }\n}\n";
+    return result.replace("\n",newline(previous));
+}
+
 QStringList references(const QString &root,const QRegularExpression &pattern,const QStringList &skip)
 {
     QStringList result;
@@ -530,7 +550,7 @@ void Project::restoreExtension(bool redo)
     QSet<QString> allowed{mapSources.layoutFile,"include/map_terrain.hh"};
     for (const auto &name:group) {
         const auto &layout=definitions.constFind(name)->layout;
-        allowed.insert("data/maps/"+name+"/layout.inc");
+        allowed.insert(mapSources.layoutPaths.value(name));
         allowed.insert(layout.terrain);
         allowed.insert(mapSources.terrainOwners.value(layout.terrain));
         for (const auto &layer:layout.layers) allowed.insert(layer);
@@ -582,16 +602,27 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
         const auto &layout=disk.map;
         if (layout.width!=w || layout.height!=h || layout.layers!=old.layers || layout.terrain!=old.terrain)
             reject("Layout changed: "+name);
-        auto &data=edits.edit("data/maps/"+name+"/layout.inc");
-        QRegularExpression tokens(R"([^\s{},]+)");
-        auto it=tokens.globalMatch(QString::fromLatin1(data));
-        for (int i=0;i<8;++i) it.next();
-        const auto x=it.next(),y=it.next();
-        if (!y.hasMatch() || x.captured().toInt(nullptr,0)!=w || y.captured().toInt(nullptr,0)!=h)
-            reject("Layout size mismatch: "+name);
-        auto size=[](int n){return "0x"+QByteArray::number(n,16).rightJustified(4,'0').toUpper();};
-        data.replace(y.capturedStart(),y.capturedLength(),size(height));
-        data.replace(x.capturedStart(),x.capturedLength(),size(width));
+        const auto file=mapSources.layoutPaths.value(name);
+        if (file!=disk.mapSources.layoutPaths.value(name) || mapSources.layoutPaths.values().count(file)!=1)
+            reject("Changed or shared layout definition: "+name);
+        auto &data=edits.edit(file);
+        if (!mapSources.registry.isEmpty()) {
+            auto obj=QJsonDocument::fromJson(data).object();
+            if (obj.value("width").toInt()!=w || obj.value("height").toInt()!=h) reject(file);
+            obj.insert("width",width);
+            obj.insert("height",height);
+            data=QJsonDocument(obj).toJson();
+        } else {
+            QRegularExpression tokens(R"([^\s{},]+)");
+            auto it=tokens.globalMatch(QString::fromLatin1(data));
+            for (int i=0;i<8;++i) it.next();
+            const auto x=it.next(),y=it.next();
+            if (!y.hasMatch() || x.captured().toInt(nullptr,0)!=w || y.captured().toInt(nullptr,0)!=h)
+                reject("Layout size mismatch: "+name);
+            auto size=[](int n){return "0x"+QByteArray::number(n,16).rightJustified(4,'0').toUpper();};
+            data.replace(y.capturedStart(),y.capturedLength(),size(height));
+            data.replace(x.capturedStart(),x.capturedLength(),size(width));
+        }
         for (int z=0;z<3;++z) {
             const auto file=layout.layers[z];
             if (file.isEmpty() || done.contains(file)) continue;
@@ -621,7 +652,7 @@ void Project::extendLayout(int width,int height,bool blocked,bool requireGit)
                 "    { { "+(blocked?"true":"false")+", false, 0x0000, 0x0000 } },");
         growGrid(terrain,symbol,w,h,width,height,fill);
         if (w!=width) {
-            const QStringList files=symbol.startsWith("gFomtmap_")?QStringList{mapSources.layoutFile,mapSources.terrainOwners.value(layout.terrain)}:
+            const QStringList files=mapSources.registry.isEmpty() && symbol.startsWith("gFomtmap_")?QStringList{mapSources.layoutFile,mapSources.terrainOwners.value(layout.terrain)}:
                 QStringList{"include/map_terrain.hh"};
             for (const auto &file:files) changeGridDeclaration(edits.edit(file),name,symbol,w,width);
         }
@@ -664,10 +695,21 @@ void Project::duplicateLayout(const QString &name)
     auto &rules=changes.edit(rulesFile);
     const auto id="MAP_DATA_"+name.toUpper().toLatin1();
     if (ids.contains(id+",") || ids.contains(id+" ") || images.contains(stem)) reject(name);
-    auto layout=bytes(root+"/data/maps/"+map.name+"/layout.inc");
-    const auto fields=QString::fromLatin1(layout).split(QRegularExpression("[\\s{},]+"),Qt::SkipEmptyParts);
-    if (fields.size()!=14) reject("Invalid layout");
+    const bool json=!mapSources.registry.isEmpty();
+    const auto file=mapSources.layoutPaths.value(map.name);
+    if (QFileInfo(root+'/'+file).canonicalFilePath()!=root+'/'+file) reject(file);
+    auto layout=bytes(root+'/'+file);
+    auto obj=QJsonDocument::fromJson(layout).object();
+    const auto fields=mapSources.fields(root,map.name);
     auto substitute=[&](int index,QByteArray replacement){
+        if (json) {
+            if (index<6) {
+                auto layers=obj.value("layers").toArray();
+                layers.replace(index-3,QString::fromLatin1(replacement));
+                obj.insert("layers",layers);
+            } else obj.insert(index==6?"terrainAttributes":"terrainGrid",QString::fromLatin1(replacement));
+            return;
+        }
         const auto original=fields.at(index).toLatin1();
         if (layout.count(original)!=1) reject("Shared or ambiguous symbol: "+original);
         layout.replace(original,replacement);
@@ -703,18 +745,36 @@ void Project::duplicateLayout(const QString &name)
         changes.create(data+"/terrain.inc",body);
         const auto decl="extern FieldRenderTileAttributes const "+attrs+"[];\nextern u8 const "+grid+
             "[]["+QByteArray::number(map.width)+"];\n";
-        declarations+=decl;
         auto &terrain=changes.edit(mapSources.terrainOwners.value(map.terrain));
-        insert(terrain,name,{},
-               "extern \"C\" {\n"+decl+"#include \""+data.toLatin1()+"/terrain.inc\"\n}\n");
+        if (json) {
+            auto &header=changes.edit("include/map_terrain.hh");
+            const auto end=header.lastIndexOf('}');
+            if (end<0) reject("Missing extern block in map_terrain.hh");
+            insert(header,name,header.mid(end),decl);
+            insert(terrain,name,{},"#include \""+data.toLatin1()+"/terrain.inc\"\n");
+        } else {
+            declarations+=decl;
+            insert(terrain,name,{},"extern \"C\" {\n"+decl+"#include \""+data.toLatin1()+"/terrain.inc\"\n}\n");
+        }
     }
-    changes.create(data+"/layout.inc",layout);
     insert(maps,name,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
-    const auto last="#include \"data/maps/"+names.last().toLatin1()+"/layout.inc\"";
-    const int close=maps.indexOf("};",maps.indexOf(last));
-    if (!maps.contains(last) || close<0) reject(dataFile);
-    auto tail=maps.mid(close);
-    insert(maps,name,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
+    if (json) {
+        changes.create(data+"/layout.json",QJsonDocument(obj).toJson());
+        auto &registry=changes.edit(mapSources.registry);
+        auto index=QJsonDocument::fromJson(registry).object();
+        auto entries=index.value("layouts").toObject();
+        if (entries.contains(QString::fromLatin1(id)) || entries.size()!=names.size()) reject(mapSources.registry);
+        entries.insert(QString::fromLatin1(id),name+"/layout.json");
+        index.insert("layouts",entries);
+        registry=layoutRegistry(index,QStringList(names)<<name,registry);
+    } else {
+        changes.create(data+"/layout.inc",layout);
+        const auto last="#include \"data/maps/"+names.last().toLatin1()+"/layout.inc\"";
+        const int close=maps.indexOf("};",maps.indexOf(last));
+        if (!maps.contains(last) || close<0) reject(dataFile);
+        auto tail=maps.mid(close);
+        insert(maps,name,tail,"#include \""+data.toLatin1()+"/layout.inc\"\n");
+    }
     insert(ids,name,"    MAP_DATA_COUNT,","    "+id+" = "+QByteArray::number(names.size())+",\n");
     insert(images,name,{},resources);
     insert(rules,name,"%.lz: % $(FOMT_LZ_TOOL)",codecs,true);
@@ -740,12 +800,16 @@ void Project::removeLayout()
     Changes changes(root);
     const auto dataFile=mapSources.layoutFile;
     QStringList files={dataFile,enumFile,definitions.value(name).graphicsFile,rulesFile};
-    if (!map.terrain.isEmpty()) files<<mapSources.terrainOwners.value(map.terrain);
+    const bool json=!mapSources.registry.isEmpty();
+    if (!map.terrain.isEmpty()) {
+        files<<mapSources.terrainOwners.value(map.terrain);
+        if (json) files<<"include/map_terrain.hh";
+    }
     QRegularExpression ref("\\bMAP_DATA_"+name.toUpper()+"\\b|\\bgFomtmap_"+name+"_|(?:data|graphics)/maps/"+name+"/");
     for (const auto &file:files) {
         auto &body=changes.edit(file);
         const auto mark=marker(name,file==rulesFile);
-        for (int n=file==dataFile?2:1;n;--n) {
+        for (int n=file==dataFile && !json?2:1;n;--n) {
             const auto start=body.indexOf(mark);
             const auto begin=body.indexOf('\n',start)+1;
             const auto end=body.indexOf(mark+"end",begin);
@@ -757,7 +821,16 @@ void Project::removeLayout()
         }
         if (ref.match(QString::fromUtf8(body)).hasMatch()) reject("Still referenced: "+file);
     }
-    files<<"data/maps/"+name+"/layout.inc"<<"data/maps/"+name+"/terrain.inc";
+    if (json) {
+        auto &registry=changes.edit(mapSources.registry);
+        auto index=QJsonDocument::fromJson(registry).object();
+        auto entries=index.value("layouts").toObject();
+        if (entries.take("MAP_DATA_"+name.toUpper()).toString()!=name+"/layout.json") reject(name);
+        index.insert("layouts",entries);
+        registry=layoutRegistry(index,names.mid(0,names.size()-1),registry);
+        files<<mapSources.registry;
+    }
+    files<<mapSources.layoutPaths.value(name)<<"data/maps/"+name+"/terrain.inc";
     auto refs=references(root,ref,files);
     if (!refs.isEmpty()) reject("Referenced by:\n"+refs.join('\n'));
     changes.apply(*this,names.at(names.size()-2));

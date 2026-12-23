@@ -4,6 +4,9 @@
 #include "scriptformat.h"
 #include <QDirIterator>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 #include <iostream>
@@ -37,6 +40,7 @@ static void exercise(const Project &game,const QString &base)
     const ScriptFormat format(game.root);
     copy(format.table);
     copy("include/map_selection.h");
+    copy("include/map_terrain.hh");
     copy("graphics_file_rules.mk");
     for (auto dir:{"data/scripts","text/jp/script","text/us/script","src/parts"})
         check(QDir().mkpath(tmp.filePath(dir)),dir);
@@ -51,6 +55,10 @@ static void exercise(const Project &game,const QString &base)
     for (const auto &unit:units)
         check(QFile::copy(game.root+'/'+unit,tmp.filePath("src/parts/unit"+QString::number(++count)+"."+QFileInfo(unit).suffix())),unit);
     check(QFile::copy(game.root+'/'+game.mapSources.layoutFile,tmp.filePath("src/registry.cc")),root);
+    if (!game.mapSources.registry.isEmpty()) {
+        copy(game.mapSources.registry);
+        for (const auto &path:game.mapSources.layoutPaths) copy(path);
+    }
 
     Project p;
     p.open(root,"us");
@@ -72,6 +80,37 @@ static void exercise(const Project &game,const QString &base)
         p.removeLayout();
         check(p.names==names,"Unregister");
     }
+    // Exercise the generated-include contract without creating a build tree.
+    if (game.mapSources.registry.isEmpty()) {
+        QJsonObject layouts;
+        for (const auto &name:names) {
+            const auto f=game.mapSources.fields(game.root,name);
+            auto ref=[&](int i){return f[i]=="nullptr"?QJsonValue(QJsonValue::Null):QJsonValue(f[i]);};
+            const QJsonObject obj{{"tiles",ref(0)},{"palettes",QJsonArray{ref(1),ref(2)}},
+                {"layers",QJsonArray{ref(3),ref(4),ref(5)}},{"terrainAttributes",ref(6)},
+                {"terrainGrid",ref(7)},{"width",f[8].toInt(nullptr,0)},{"height",f[9].toInt(nullptr,0)},
+                {"environment",ref(10)}};
+            const auto path=name+"/layout.json";
+            layouts.insert("MAP_DATA_"+name.toUpper(),path);
+            put("data/maps/"+path,QJsonDocument(obj).toJson());
+        }
+        put("data/maps/registry.json",QJsonDocument(QJsonObject{{"layouts",layouts}}).toJson());
+        auto registry=read("src/registry.cc");
+        auto start=registry.indexOf("#include \"data/maps/");
+        auto end=registry.indexOf("};",start);
+        check(start>=0 && end>start,"Legacy registry");
+        registry.replace(start,end-start,"#include \"generated/maps/layouts.inc\"\n");
+        put("src/registry.cc",registry);
+    }
+    p.open(root,"us");
+    check(p.names==names,"Enum ordering");
+    p.load("farm");
+    p.duplicateLayout("second_test");
+    const auto width=p.map.width;
+    p.extendLayout(width+2,p.map.height+2);
+    check(p.map.width==width+2,"JSON resize");
+    p.removeLayout();
+    check(p.names==names,"JSON unregister");
     p.load("farm");
     const auto event=p.newEvent("Sample",{});
     check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);
@@ -153,8 +192,7 @@ static void exercise(const Project &game,const QString &base)
     p.removeEvent(event);
 
     const auto layer=p.map.layers.first();
-    const auto symbol=QString::fromLatin1(read("data/maps/farm/layout.inc"))
-        .split(QRegularExpression("[\\s{},]+"),Qt::SkipEmptyParts).at(3);
+    const auto symbol=p.mapSources.fields(root,"farm").at(3);
     const auto entry=p.mapSources.graphics.value(symbol);
     auto file=read(entry.source);
     const int pos=file.indexOf(symbol.toLatin1()+"[]");

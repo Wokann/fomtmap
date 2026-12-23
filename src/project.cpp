@@ -159,13 +159,9 @@ QStringList Project::indexMaps()
         }
     }
 
-    const auto &maps = mapSources.layouts;
-    const QRegularExpression layout(R"re(#\s*include\s+"data/maps/([\w/-]+)/layout\.inc")re");
-    const QRegularExpression separator(R"([\s{},]+)");
-    for (auto it = layout.globalMatch(maps); it.hasNext();) {
-        const auto name = it.next().captured(1);
-        const auto data = source("data/maps/" + name + "/layout.inc").split(separator, Qt::SkipEmptyParts);
-        if (data.size() != 14 || definitions.contains(name))
+    for (const auto &name:mapSources.layoutNames) {
+        const auto data=mapSources.fields(root,name);
+        if (definitions.contains(name))
             fail("Unexpected layout: " + name);
         auto &def = definitions[name];
         auto &item = def.layout;
@@ -641,7 +637,8 @@ void Project::save(int layer)
     const auto disk=currentMaps(region);
     const auto current=disk.definitions.value(map.name);
     const auto original=definitions.value(map.name);
-    if (current.layout.layers!=map.layers || current.layout.terrain!=map.terrain ||
+    if (disk.mapSources.layoutPaths.value(map.name)!=mapSources.layoutPaths.value(map.name) ||
+        current.layout.layers!=map.layers || current.layout.terrain!=map.terrain ||
         current.layout.width!=map.width || current.layout.height!=map.height ||
         current.layout.tiles!=map.tiles || current.grid!=original.grid ||
         current.attributes!=original.attributes || disk.mapSources.defines!=mapSources.defines)
