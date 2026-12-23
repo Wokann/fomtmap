@@ -98,8 +98,38 @@ void Editor::timeline()
     }
     if (!item && !candidates.isEmpty()) item=candidates.first();
     if (project.schedules.isEmpty() || !closeRoute()) return;
+    auto explicitActor=bottomTabs->property("requestedActor").toString();
+    bottomTabs->setProperty("requestedActor",QVariant());
+    if (!item && !project.schedules.contains(explicitActor)) {
+        auto empty=new QWidget;
+        empty->setObjectName("timelinePage");
+        empty->setProperty("map",project.map.name);
+        auto box=new QHBoxLayout(empty);
+        box->addWidget(new QLabel(t("No scheduled visitors on this map")));
+        auto actor=new QComboBox;
+        for (auto it=project.schedules.cbegin();it!=project.schedules.cend();++it)
+            actor->addItem(gameNames.actor(it.key()),it.key());
+        auto add=new QPushButton(t("Add track"));
+        box->addWidget(actor);
+        box->addWidget(add);
+        box->addStretch();
+        connect(add,&QPushButton::clicked,empty,[=]{
+            bottomTabs->setProperty("requestedActor",actor->currentData());
+            clearTimeline();
+            bottomTabs->setCurrentIndex(1);
+        });
+        auto image=new QLabel;
+        image->setPixmap(QPixmap::fromImage(project.render(0)));
+        auto scroll=new QScrollArea;
+        scroll->setWidget(image);
+        scroll->setAlignment(Qt::AlignCenter);
+        bottomViews->addWidget(empty);
+        mapViews->addWidget(scroll);
+        bottomTabs->setCurrentIndex(1);
+        return;
+    }
     if (item) routes->setCurrentItem(item);
-    const auto name=item?item->data(0,Qt::UserRole+4).toString():project.schedules.firstKey();
+    const auto name=item?item->data(0,Qt::UserRole+4).toString():explicitActor;
     const auto npc=project.schedules.value(name);
     if (npc.tables.isEmpty()) return;
     struct Focus { QString actor; NpcSchedule data; };
@@ -130,7 +160,7 @@ void Editor::timeline()
     auto table=new QComboBox;
     table->setObjectName("timelineTable");
     for (int i=0;i<focus->data.tables.size();++i) table->addItem(t("Schedules")+" #"+QString::number(i));
-    table->setCurrentIndex(qMax(0,findChild<QComboBox*>("npcTables")->currentIndex()));
+    table->setCurrentIndex(item?qMax(0,findChild<QComboBox*>("npcTables")->currentIndex()):0);
     auto play=new QPushButton(t("Play"));
     play->setObjectName("timelinePlay");
     play->setCheckable(true);
@@ -195,8 +225,11 @@ void Editor::timeline()
     bottom->hide();
     strip->clicked=[=]{details->setChecked(true);};
     connect(details,&QCheckBox::toggled,bottom,&QWidget::setVisible);
+    auto layoutId=[this](QString map){
+        return map==npcMap?project.map.name:project.layoutForMap(map,fieldSeason()==3);
+    };
     auto label=[=](QString map){
-        auto id=project.layoutForMap(map,fieldSeason()==3);
+        auto id=layoutId(map);
         return map=="MAP_NONE"?t("Absent"):id.isEmpty()?map:gameNames.layout(id,t);
     };
     auto refreshPaths=[=]{
@@ -265,7 +298,7 @@ void Editor::timeline()
             entries->setCurrentItem(entries->topLevelItem(index));
             title->setText(clockText(clip.begin)+" – "+clockText(clip.end)+"   "+clip.text+
                            (clip.path>=0?"   #"+QString::number(clip.path):QString()));
-            const auto actorMap=clip.path<0 || clip.absent?QString():project.layoutForMap(focus->data.paths.at(clip.path).map,fieldSeason()==3);
+            const auto actorMap=clip.path<0 || clip.absent?QString():layoutId(focus->data.paths.at(clip.path).map);
             const auto id=lock->isChecked()?lock->property("layoutId").toString():actorMap;
             page->setProperty("layoutId",id);
             if (id.isEmpty()) {
@@ -308,7 +341,7 @@ void Editor::timeline()
             const auto actor=lane->findChild<QComboBox*>("trackActor")->currentData().toString();
             const auto data=project.schedules.value(actor);
             const auto &p=data.paths.at(c.path);
-            if (project.layoutForMap(p.map,fieldSeason()==3)!=state->layout) continue;
+            if (layoutId(p.map)!=state->layout) continue;
             auto object=scene->addPixmap(QPixmap());
             object->setData(0,true);
             sprite(actor,p,c.begin,object);
@@ -450,7 +483,7 @@ void Editor::timeline()
         const int id=strip->focus;
         if (id<0) return;
         const auto &p=focus->data.paths.at(id);
-        const auto layout=project.layoutForMap(p.map,fieldSeason()==3);
+        const auto layout=layoutId(p.map);
         const int minute=strip->clips.at(strip->active()).begin;
         bottomTabs->setCurrentIndex(0);
         if (layout.isEmpty() || (layout!=project.map.name && !navigate(layout))) return;
@@ -508,5 +541,11 @@ void Editor::timeline()
         bottomTabs->setCurrentIndex(0);
         if (navigate(name,true,true)) centerAt(point/8);
     });
-    if (!item) lock->click();
+    if (!item) {
+        lock->setProperty("layoutId",project.map.name);
+        QSignalBlocker guard(lock);
+        lock->setChecked(true);
+        state->current=-1;
+        draw();
+    }
 }

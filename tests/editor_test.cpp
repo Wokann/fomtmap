@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "mapextras.h"
 #include "mapfixtures.h"
 #include "preferences.h"
 #include "scheduleroute.h"
@@ -1789,6 +1790,65 @@ private slots:
         }
     }
 
+    void dayTracks()
+    {
+        const QString root=qEnvironmentVariable("FOMT_SOURCE");
+        if (!QFileInfo::exists(root+"/data/npcs/may/schedule.json")) QSKIP("Native schedules");
+        Editor ui("en");
+        QVERIFY(ui.openProject(root,"jp","farm"));
+        auto tabs=ui.findChild<QTabBar*>("bottomTabs");
+        auto script=ui.findChild<QPlainTextEdit*>("source");
+        QVERIFY(tabs && script);
+        script->insertPlainText("unsaved");
+        const auto original=script->toPlainText();
+        tabs->setCurrentIndex(1);
+        auto page=ui.findChild<QWidget*>("timelinePage");
+        QVERIFY(page);
+        QSet<QString> names{page->property("actor").toString()};
+        const auto actors=page->findChildren<QComboBox*>("trackActor");
+        for (auto box:actors) names.insert(box->currentData().toString());
+        QCOMPARE(names.size(),actors.size()+1);
+        QVERIFY(names.contains("may"));
+        auto strip=page->findChild<QSlider*>("dayStrip");
+        QVERIFY(strip);
+        strip->setValue(1525);
+        tabs->setCurrentIndex(0);
+        QCOMPARE(script->toPlainText(),original);
+        tabs->setCurrentIndex(1);
+        QCOMPARE(strip->value(),1525);
+        for (auto box:actors) QCOMPARE(box->parentWidget()->findChild<QSlider*>()->value(),1525);
+    }
+    void emptyDay()
+    {
+        const QString root=qEnvironmentVariable("FOMT_SOURCE");
+        if (!QFileInfo::exists(root+"/data/npcs/may/schedule.json")) QSKIP("Native schedules");
+        Editor ui("en");
+        QVERIFY(ui.openProject(root,"jp","tutorial_crop_field"));
+        auto tabs=ui.findChild<QTabBar*>("bottomTabs");
+        tabs->setCurrentIndex(1);
+        auto page=ui.findChild<QWidget*>("timelinePage");
+        QVERIFY(page);
+        QVERIFY(!page->findChild<QSlider*>("dayStrip"));
+        auto add=page->findChild<QPushButton*>();
+        QVERIFY(add);
+        add->click();
+        auto next=ui.findChild<QWidget*>("timelinePage");
+        QVERIFY(next && next!=page);
+        QCOMPARE(next->property("layoutId").toString(),QString("tutorial_crop_field"));
+    }
+    void miniMaps()
+    {
+        const QString root=qEnvironmentVariable("FOMT_SOURCE");
+        if (!QFileInfo::exists(root+"/data/maps/town_map.json")) QSKIP("Native mini maps");
+        Project p;
+        p.open(root,"jp");
+        for (bool farm:{true,false}) for (int season=0;season<4;++season) {
+            MiniMap m(p,farm,season);
+            QCOMPARE(m.render().size(),farm?QSize(512,352):QSize(240,104));
+            QVERIFY(m.layers.first().cell({0,0})>=0);
+            QCOMPARE(m.layers.first().cell({-1,0}),-1);
+        }
+    }
     void projectUI()
     {
         QTemporaryDir prefs;
