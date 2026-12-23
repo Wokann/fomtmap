@@ -125,6 +125,35 @@ int main(int argc,char **argv)
         sample.map.grid[index]=3;
         sample.save(-1);
         check(bytes(terrain)==original,"Terrain round-trip");
+        if (sample.mapSources.terrainRecords.contains(sample.map.terrain)) {
+            const auto saved=sample.map;
+            check(!sample.map.removeAttribute(0),"Index zero must survive deletion");
+            check(sample.map.removeAttribute(2),"Delete middle row");
+            for (int i=0;i<saved.grid.size();++i) {
+                const int id=saved.grid[i];
+                check(sample.map.grid[i]==(id==2?0:id-(id>2)),"Remap every cell");
+            }
+            sample.save(-1);
+            for (QString region:{"jp","us","eu","de"}) {
+                sample.open(tmp.path(),region);
+                sample.load("barn_upgrade_1");
+                check(sample.map.grid[index]==(region=="jp"?2:0),"Preserve regional aliases");
+                check(sample.map.attributes[2]==saved.attributes[3],"Renumber attribute");
+            }
+            sample.open(tmp.path(),"jp");
+            sample.load("barn_upgrade_1");
+            sample.map=saved;
+            sample.save(-1);
+            check(bytes(terrain)==original,"Undo deletion verbatim");
+            sample.map.attributes.append(Terrain{});
+            sample.save(-1);
+            sample.open(tmp.path(),"jp");
+            sample.load("barn_upgrade_1");
+            check(sample.map.attributes.size()==saved.attributes.size()+1,"Keep unused new row");
+            sample.map=saved;
+            sample.save(-1);
+            check(bytes(terrain)==original,"Undo addition verbatim");
+        }
         sample.load("farm");
         const auto layer = tmp.filePath(sample.map.layers[0]);
         original=bytes(layer);

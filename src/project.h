@@ -13,6 +13,9 @@ struct Terrain {
     bool blocked = false;
     bool water = false;
     QString step, interact;
+    bool operator==(const Terrain &b) const {
+        return blocked==b.blocked && water==b.water && step==b.step && interact==b.interact;
+    }
 };
 
 struct Layout {
@@ -23,6 +26,9 @@ struct Layout {
     QString terrain;
     QVector<Terrain> attributes;
     QVector<int> grid;
+    // Other physical grids sharing the dictionary. Region aliases have no cells of their own.
+    QMap<QString,QByteArray> otherGrids;
+    bool removeAttribute(int index);
     QVector<quint16> cells[3];
     int tileCount = 0;
     bool outdoor=false;
@@ -136,6 +142,7 @@ private:
     QByteArray originalLayers[3];
     QByteArray originalTerrain;
     QByteArray originalGrid;
+    QMap<QString,QByteArray> originalOthers;
     QString gridFile;
     void saveBinaryTerrain();
     int savedAttributes=0;

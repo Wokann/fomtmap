@@ -618,6 +618,8 @@ void Project::readTerrain(const Definition &def)
     gridTokens.clear();
     map.attributes.clear();
     map.grid.clear();
+    map.otherGrids.clear();
+    originalOthers.clear();
     if (map.terrain.isEmpty()) return;
     originalTerrain = read(resolve(root, map.terrain));
     if (mapSources.terrainRecords.contains(map.terrain)) {
@@ -632,12 +634,18 @@ void Project::readTerrain(const Definition &def)
         if (mapSources.inlineGrids.contains(map.terrain)) {
             const auto grids=mapSources.inlineGrids.value(map.terrain);
             gridFile=map.terrain;
-            originalGrid=grids.value(mapSources.gridKey(map.terrain,region));
+            const auto key=mapSources.gridKey(map.terrain,region);
+            originalGrid=grids.value(key);
+            map.otherGrids=grids;
+            map.otherGrids.remove(key);
         } else {
             const auto files=mapSources.terrainGrids.value(map.terrain);
             gridFile=files.value(region,files.value(QString()));
             originalGrid=read(resolve(root,gridFile));
+            for (auto it=files.cbegin();it!=files.cend();++it)
+                if (it.value()!=gridFile) map.otherGrids[it.key()]=read(resolve(root,it.value()));
         }
+        originalOthers=map.otherGrids;
         if (originalGrid.size()!=map.width*map.height) fail("Unexpected grid size: "+gridFile);
         for (unsigned char index:originalGrid) {
             if (index>=savedAttributes) fail("Invalid terrain index: "+gridFile);
@@ -749,6 +757,17 @@ QImage Project::atlas(int palette, int bank) const
     for (int i=0; i<map.tileCount; ++i)
         paintTile(image,i%16*8,i/16*8,quint16(i|(bank<<12)),palette);
     return image;
+}
+
+bool Layout::removeAttribute(int index)
+{
+    if (index<=0 || index>=attributes.size()) return false;
+    auto remap=[index](int old){return old==index?0:old-(old>index);};
+    for (auto &id:grid) id=remap(id);
+    for (auto &cells:otherGrids)
+        for (auto &id:cells) id=char(remap(uchar(id)));
+    attributes.removeAt(index);
+    return true;
 }
 
 int Project::eventIndex(const Terrain &entry)
