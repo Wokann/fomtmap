@@ -1352,11 +1352,12 @@ private slots:
         };
         for (const auto &path:graphicsUnits(game)) copy(path);
         copy("include/constants/maps.h");
-        const bool json=QFileInfo::exists(game+"/data/npcs/mary/paths.json");
-        const QString schedule=json?"data/npcs/mary/paths.json":"src/npc_schedule_mary.cc";
+        const bool merged=QFileInfo::exists(game+"/data/npcs/mary/schedule.json");
+        const bool json=merged || QFileInfo::exists(game+"/data/npcs/mary/paths.json");
+        const QString schedule=merged?"data/npcs/mary/schedule.json":json?"data/npcs/mary/paths.json":"src/npc_schedule_mary.cc";
         copy(schedule);
-        const QString header=json?"data/npcs/mary/schedules.json":"include/npc_schedule_mary.hh";
-        copy(header);
+        const QString header=merged?schedule:json?"data/npcs/mary/schedules.json":"include/npc_schedule_mary.hh";
+        if (!merged) copy(header);
         const auto headerBytes=readFile(tmp.filePath(header));
         const auto scheduleBytes=readFile(tmp.filePath(schedule));
         ScheduleRoute speedRoute;
@@ -1540,7 +1541,7 @@ private slots:
             QCOMPARE(motion.path().size(),4);
             QCOMPARE(motion.path().at(2),QPoint(356,165));
             QCOMPARE(motion.parameter(2),8);
-            QCOMPARE(readFile(tmp.filePath(header)),headerBytes);
+            if (!merged) QCOMPARE(readFile(tmp.filePath(header)),headerBytes);
             expectedBytes=motion.revised();
         } else {
             const int pointOffset=expectedBytes.indexOf("{ 6, 145, true }",expectedBytes.indexOf("// points_16"));
@@ -1841,6 +1842,22 @@ private slots:
         QVERIFY(!may.isEmpty());
         routes->setCurrentItem(may.first());
         emit routes->itemClicked(may.first(),0);
+        if (may.first()->data(0,Qt::UserRole+8).value<ScheduleRoute>().json()) {
+            auto tabs=editor.findChild<QTabWidget*>("scheduleBrowser");
+            auto entries=tabs->findChild<QTreeWidget*>("npcEntries");
+            auto references=tabs->findChild<QTreeWidget*>("npcReferencesList");
+            auto paths=tabs->findChild<QComboBox*>("npcPaths");
+            QVERIFY(entries->currentItem());
+            emit entries->itemClicked(entries->currentItem(),0);
+            QCOMPARE(tabs->currentIndex(),1);
+            QCOMPARE(paths->currentIndex(),16);
+            QVERIFY(references->topLevelItemCount()>0);
+            emit references->itemClicked(references->topLevelItem(0),0);
+            QCOMPARE(tabs->currentIndex(),0);
+            QCOMPARE(entries->currentItem()->text(2),"#16");
+            paths->setCurrentIndex(0);
+            QVERIFY(references->topLevelItemCount()>1);
+        }
         editor.findChild<QTabWidget*>("workPages")->setCurrentIndex(1);
         {
             QTest::qWait(150);
@@ -1921,8 +1938,8 @@ private slots:
         nav->setCurrentIndex(0);
         auto sceneList=editor.findChild<QTreeWidget*>("scenes");
         auto modes=editor.findChild<QButtonGroup*>("overlay");
-        QCOMPARE(modes->buttons().size(),5);
-        for (int i=4;i>=0;--i) {
+        QCOMPARE(modes->buttons().size(),6);
+        for (int i=5;i>=0;--i) {
             QVERIFY(modes->button(i)->isVisible());
             QTest::mouseClick(modes->button(i),Qt::LeftButton);
             QCOMPARE(modes->checkedId(),i);

@@ -1,4 +1,10 @@
 {
+  "Schedules": "日程",
+  "Paths": "路径",
+  "Path": "路径",
+  "Movement": "移动方式",
+  "Start": "起点",
+  "Unreferenced": "未引用",
   "Fishing areas": "钓鱼区",
   "Field item slots": "全局场地物品管理",
   "All maps": "全部地图",

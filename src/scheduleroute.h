@@ -67,6 +67,7 @@ struct NpcSchedule {
     QVector<QVector<Entry>> tables;
     QVector<Path> paths;
     QString symbol,selector;
+    bool merged=false;
     static QMap<QString,NpcSchedule> read(const QString &root,const QString &region,const QStringList &regions);
     void change(int table,int entry,int minute,int path) const;
 private:

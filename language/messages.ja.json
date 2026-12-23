@@ -1,4 +1,10 @@
 {
+  "Schedules": "日程",
+  "Paths": "経路",
+  "Path": "経路",
+  "Movement": "移動方法",
+  "Start": "始点",
+  "Unreferenced": "未使用",
   "Fishing areas": "釣り場",
   "Field item slots": "全マップの採集物",
   "All maps": "全マップ",

@@ -311,6 +311,153 @@ bool Editor::closeRoute(bool force)
     return true;
 }
 
+QWidget *Editor::scheduleBrowser()
+{
+    auto tabs=new QTabWidget;
+    tabs->setObjectName("scheduleBrowser");
+    tabs->hide();
+    auto makePage=[&](QString label){
+        auto page=new QWidget;
+        tabs->addTab(page,t(label));
+        auto layout=new QVBoxLayout(page);
+        layout->setContentsMargins(3,4,3,4);
+        layout->setSpacing(3);
+        return layout;
+    };
+    auto day=makePage("Schedules"),path=makePage("Paths");
+    auto tables=new QComboBox;
+    auto paths=new QComboBox;
+    tables->setObjectName("npcTables");
+    paths->setObjectName("npcPaths");
+    for (auto combo:{tables,paths}) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(12);
+        combo->setMaxVisibleItems(18);
+    }
+    day->addWidget(tables);
+    path->addWidget(paths);
+    auto tree=[](QStringList columns){
+        auto view=new QTreeWidget;
+        view->setRootIsDecorated(false);
+        view->setAlternatingRowColors(true);
+        view->setHeaderLabels(columns);
+        view->setMinimumHeight(55);
+        view->header()->setSectionResizeMode(QHeaderView::ResizeToContents);
+        return view;
+    };
+    auto entries=tree({"#",t("Time"),t("Path"),t("Map")});
+    auto points=tree({"#","X","Y",t("Movement")});
+    auto refs=tree({t("Schedules"),"#",t("Time")});
+    translations.append([=]{
+        tabs->setTabText(0,t("Schedules"));
+        tabs->setTabText(1,t("Paths"));
+        entries->setHeaderLabels({"#",t("Time"),t("Path"),t("Map")});
+        points->setHeaderLabels({"#","X","Y",t("Movement")});
+        refs->setHeaderLabels({t("Schedules"),"#",t("Time")});
+    });
+    entries->setObjectName("npcEntries");
+    points->setObjectName("npcPoints");
+    refs->setObjectName("npcReferencesList");
+    day->addWidget(entries);
+    auto split=new QSplitter(Qt::Vertical);
+    split->addWidget(points);
+    auto lower=new QWidget;
+    auto box=new QVBoxLayout(lower);
+    box->setContentsMargins(0,0,0,0);
+    auto usage=new QLabel;
+    box->addWidget(usage);
+    box->addWidget(refs);
+    split->addWidget(lower);
+    path->addWidget(split);
+    auto clock=[](int n){return QTime(6,0).addSecs(n*60).toString("HH:mm");};
+    auto npc=[=]{return project.schedules.value(tabs->property("actor").toString());};
+    auto location=[=](QString token){
+        const auto id=project.layoutForMap(token,false);
+        return id.isEmpty()?token:gameNames.layout(id,t);
+    };
+    auto showDay=[=]{
+        entries->clear();
+        const auto data=npc();
+        const int id=tables->currentIndex();
+        if (id<0 || id>=data.tables.size()) return;
+        const auto &rows=data.tables.at(id);
+        for (int i=0;i<rows.size();++i) {
+            const auto &r=rows.at(i);
+            const auto token=data.paths.at(r.path).map;
+            auto row=new QTreeWidgetItem(entries,{QString::number(i),clock(r.minute),"#"+QString::number(r.path),location(token)});
+            row->setData(0,Qt::UserRole,r.path);
+            row->setToolTip(3,token);
+        }
+    };
+    auto showPath=[=]{
+        points->clear();
+        refs->clear();
+        const int id=paths->currentIndex();
+        const auto data=npc();
+        if (id<0 || id>=data.paths.size()) return;
+        const auto &record=data.paths.at(id);
+        const auto &route=record.route;
+        const auto line=route.path();
+        paths->setToolTip(record.map);
+        for (int i=0;i<line.size();++i) {
+            auto label=t("Start");
+            if (i) label=route.detail(i)+" · "+(route.speed?t("Speed")+" "+QString::number(route.parameter(i))+
+                " · "+t("Wait %1 f").arg(route.waitFrames(i)):"+"+QString::number(route.parameter(i))+" "+t("Minutes"));
+            auto point=new QTreeWidgetItem(points,{i?QString::number(i-1):"—",QString::number(line[i].x()),
+                                                   QString::number(line[i].y()),label});
+            point->setToolTip(3,label);
+        }
+        for (int s=0;s<data.tables.size();++s) {
+            const auto &rows=data.tables.at(s);
+            for (int i=0;i<rows.size();++i) if (rows[i].path==id)
+                new QTreeWidgetItem(refs,{"#"+QString::number(s),QString::number(i),clock(rows[i].minute)});
+        }
+        const auto count=refs->topLevelItemCount();
+        usage->setText(count?t("Used by schedules")+" · "+QString::number(count):t("Unreferenced"));
+        usage->setToolTip(count>1?t("Shared route warning"):QString());
+        refs->setVisible(count>0);
+    };
+    connect(tables,&QComboBox::currentIndexChanged,tabs,showDay);
+    connect(paths,&QComboBox::currentIndexChanged,tabs,showPath);
+    connect(entries,&QTreeWidget::itemClicked,tabs,[=](QTreeWidgetItem *row){
+        paths->setCurrentIndex(row->data(0,Qt::UserRole).toInt());
+        tabs->setCurrentIndex(1);
+    });
+    connect(refs,&QTreeWidget::itemClicked,tabs,[=](QTreeWidgetItem *row){
+        tables->setCurrentIndex(row->text(0).mid(1).toInt());
+        tabs->setCurrentIndex(0);
+        entries->setCurrentItem(entries->topLevelItem(row->text(1).toInt()));
+        entries->scrollToItem(entries->currentItem());
+    });
+    connect(routes,&QTreeWidget::currentItemChanged,tabs,[=](QTreeWidgetItem *item){
+        const auto name=item?item->data(0,Qt::UserRole+4).toString():QString();
+        tabs->setVisible(project.schedules.contains(name));
+        if (!project.schedules.contains(name)) return;
+        tabs->setProperty("actor",name);
+        const auto data=npc();
+        QSignalBlocker a(tables),b(paths);
+        tables->clear();
+        paths->clear();
+        for (int i=0;i<data.tables.size();++i)
+            tables->addItem(gameNames.actor(name)+" · "+t("Schedules")+" #"+QString::number(i));
+        for (int i=0;i<data.paths.size();++i) {
+            const auto &p=data.paths.at(i);
+            paths->addItem(gameNames.actor(name)+" · #"+QString::number(i)+" · "+location(p.map)+
+                           (p.route.references.isEmpty()?" · "+t("Unreferenced"):QString()));
+        }
+        const auto available=item->data(0,Qt::UserRole+10).toStringList();
+        const auto active=data.choices.value(date.choice(name));
+        tables->setCurrentIndex((filterNpcDate() && available.contains(active)?active:available.value(0)).toInt());
+        paths->setCurrentIndex(item->data(0,Qt::UserRole+6).toInt());
+        showDay();
+        showPath();
+        for (int i=0;i<entries->topLevelItemCount();++i)
+            if (entries->topLevelItem(i)->text(1)==clock(item->data(0,Qt::UserRole+1).toInt()))
+                entries->setCurrentItem(entries->topLevelItem(i));
+    });
+    return tabs;
+}
+
 void Editor::editSchedule()
 {
     const auto item=routes->currentItem();
@@ -321,7 +468,7 @@ void Editor::editSchedule()
     QDialog dialog(this);
     dialog.setWindowTitle(gameNames.actor(name)+" · "+t("Edit schedule"));
     QFormLayout form(&dialog);
-    form.addRow(new QLabel("data/npcs/"+name+"/schedules.json\n"+npc.selector));
+    form.addRow(new QLabel("data/npcs/"+name+(npc.merged?"/schedule.json\n":"/schedules.json\n")+npc.selector));
     QComboBox table,entry,path;
     QTimeEdit time;
     time.setDisplayFormat("HH:mm");
@@ -360,6 +507,29 @@ void Editor::editSchedule()
     form.addRow(t("Time"),&time);
     form.addRow("path",&path);
     form.addRow(&source);
+    QLabel refs;
+    refs.setWordWrap(true);
+    refs.setMaximumWidth(480);
+    QListWidget points;
+    points.setObjectName("schedulePoints");
+    form.addRow(&refs);
+    form.addRow(&points);
+    auto inspect=[&]{
+        const auto &route=npc.paths.at(path.currentIndex()).route;
+        refs.setText(t("Used by schedules")+" · "+route.references.join(", ")+
+                     (route.references.size()>1?"\n"+t("Shared route warning"):QString()));
+        points.clear();
+        const auto line=route.path();
+        for (int i=0;i<line.size();++i) {
+            QString label=i?QString("#%1").arg(i-1):"startPixels";
+            label+=QString("   (%1, %2)").arg(line[i].x()).arg(line[i].y());
+            if (i) label+="   "+route.detail(i);
+            points.addItem(label);
+        }
+        points.setCurrentRow(0);
+    };
+    connect(&path,&QComboBox::currentIndexChanged,&dialog,inspect);
+    inspect();
     table.setCurrentIndex(item->data(0,Qt::UserRole+10).toStringList().value(0).toInt());
     connect(&table,&QComboBox::currentIndexChanged,&dialog,fill);
     connect(&entry,&QComboBox::currentIndexChanged,&dialog,select);
@@ -368,7 +538,28 @@ void Editor::editSchedule()
     form.addRow(&buttons);
     connect(&buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
     connect(&buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
-    if (dialog.exec()) try {
+    connect(&points,&QListWidget::itemDoubleClicked,&dialog,[&]{dialog.done(2);});
+    auto jump=buttons.addButton(t("Edit route"),QDialogButtonBox::ActionRole);
+    connect(jump,&QPushButton::clicked,&dialog,[&]{dialog.done(2);});
+    const auto result=dialog.exec();
+    if (result==2) {
+        const auto token=npc.paths.at(path.currentIndex()).map;
+        const auto layout=token==npcMap?project.map.name:project.layoutForMap(token,fieldSeason()==3);
+        if (token!="MAP_NONE" && !layout.isEmpty() && (layout==project.map.name || navigate(layout))) {
+            for (int i=0;i<routes->topLevelItemCount();++i) {
+                auto target=routes->topLevelItem(i);
+                if (target->data(0,Qt::UserRole+4).toString()!=name ||
+                    target->data(0,Qt::UserRole+6).toInt()!=path.currentIndex() ||
+                    target->data(0,Qt::UserRole+1).toInt()!=npc.tables[table.currentIndex()][entry.currentIndex()].minute) continue;
+                target->setHidden(false);
+                routes->setCurrentItem(target);
+                editRoute();
+                if (auto nodes=routePage->findChild<QListWidget*>("routePoints")) nodes->setCurrentRow(points.currentRow());
+                return;
+            }
+        }
+        status->setText(t("Off map")+" · "+token);
+    } else if (result==QDialog::Accepted) try {
         const int minute=(QTime(6,0).secsTo(time.time())/60+1440)%1440;
         npc.change(table.currentIndex(),entry.currentIndex(),minute,path.currentIndex());
         rescan();
@@ -389,7 +580,8 @@ void Editor::editRoute()
     const auto path=item->data(0,Qt::UserRole).value<QPolygon>();
     auto state=std::make_shared<RouteSession>();
     state->route=item->data(0,Qt::UserRole+8).value<ScheduleRoute>();
-    const auto file=project.root+(state->route.json()?"/data/npcs/"+name+"/paths.json":"/src/npc_schedule_"+name+".cc");
+    const auto file=project.root+(state->route.json()?"/data/npcs/"+name+
+        (project.schedules.value(name).merged?"/schedule.json":"/paths.json"):"/src/npc_schedule_"+name+".cc");
     if (state->route.json()?!state->route.current():QFileInfo(file).canonicalFilePath()!=file ||
         !state->route.load(file,index,item->data(0,Qt::UserRole+7).toByteArray(),path)) {
         pages->setCurrentIndex(0);

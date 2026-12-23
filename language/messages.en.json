@@ -1,4 +1,10 @@
 {
+  "Schedules": "Schedules",
+  "Paths": "Paths",
+  "Path": "Path",
+  "Movement": "Movement",
+  "Start": "Start",
+  "Unreferenced": "Unreferenced",
   "Fishing areas": "Fishing areas",
   "Field item slots": "Field item slots",
   "All maps": "All maps",

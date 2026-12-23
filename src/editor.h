@@ -154,6 +154,7 @@ private:
     void loadRoutes();
     void editRoute();
     void editSchedule();
+    QWidget *scheduleBrowser();
     SourceEdit::Position pendingPosition;
     int pendingCursor=-1;
     QString missingEvent;

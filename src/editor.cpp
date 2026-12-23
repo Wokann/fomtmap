@@ -487,13 +487,17 @@ QWidget *Editor::browser()
     auto clock=new QTimeEdit(QTime(10,0));
     clock->setDisplayFormat("HH:mm");
     npcBox->addWidget(row({filterTime,clock}));
-    npcBox->addWidget(routes,1);
+    auto details=new QSplitter(Qt::Vertical);
+    details->addWidget(routes);
+    details->addWidget(scheduleBrowser());
+    details->setStretchFactor(0,2);
+    details->setStretchFactor(1,3);
+    npcBox->addWidget(details,1);
     auto routeEditor=button("Edit route","editRoute");
     routeEditor->setEnabled(false);
-    npcBox->addWidget(routeEditor);
     auto scheduleEditor=button("Edit schedule","editSchedule");
     scheduleEditor->setEnabled(false);
-    npcBox->addWidget(scheduleEditor);
+    npcBox->addWidget(row({scheduleEditor,routeEditor}));
     connect(scheduleEditor,&QPushButton::clicked,this,&Editor::editSchedule);
     connect(routes,&QTreeWidget::currentItemChanged,this,[this,scheduleEditor](QTreeWidgetItem *item){
         scheduleEditor->setEnabled(item && project.schedules.contains(item->data(0,Qt::UserRole+4).toString()));

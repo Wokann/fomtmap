@@ -125,13 +125,16 @@ QMap<QString,NpcSchedule> NpcSchedule::read(const QString &root,const QString &r
     for (const auto &name:dir.entryList(QDir::Dirs|QDir::NoDotAndDotDot|QDir::NoSymLinks)) {
         NpcSchedule npc;
         npc.folder=dir.filePath(name);
-        const auto file=npc.folder+"/schedules.json",paths=npc.folder+"/paths.json";
+        const auto single=npc.folder+"/schedule.json";
+        npc.merged=QFileInfo::exists(single);
+        const auto file=npc.merged?single:npc.folder+"/schedules.json";
+        const auto paths=npc.merged?single:npc.folder+"/paths.json";
         if (!QFileInfo::exists(file) && !QFileInfo::exists(paths)) continue;
         npc.region=region;
         npc.regions=regions;
         npc.maps=maps;
         npc.schedules=readFile(file);
-        npc.geometry=readFile(paths);
+        npc.geometry=npc.merged?npc.schedules:readFile(paths);
         npc.parse();
         require(!symbols.contains(npc.symbol),file+" "+npc.symbol);
         symbols.insert(npc.symbol);
@@ -142,9 +145,10 @@ QMap<QString,NpcSchedule> NpcSchedule::read(const QString &root,const QString &r
 
 void NpcSchedule::parse()
 {
-    const auto file=folder+"/schedules.json",source=folder+"/paths.json";
+    const auto file=folder+(merged?"/schedule.json":"/schedules.json");
+    const auto source=merged?file:folder+"/paths.json";
     const auto doc=document(schedules,file);
-    const auto records=numbered(document(geometry,source)["paths"],source);
+    const auto records=numbered((merged?doc:document(geometry,source))["paths"],source);
     const auto plan=numbered(doc["schedules"],file);
     symbol=doc["symbol"].toString();
     selector=doc["selector"].toString();
@@ -221,7 +225,7 @@ void NpcSchedule::parse()
 
 void NpcSchedule::change(int table,int entry,int minute,int path) const
 {
-    const auto file=folder+"/schedules.json";
+    const auto file=folder+(merged?"/schedule.json":"/schedules.json");
     require(table>=0 && table<tables.size() && entry>=0 && entry<tables.at(table).size(),file);
     const auto &row=tables.at(table).at(entry);
     auto next=*this;
@@ -230,8 +234,9 @@ void NpcSchedule::change(int table,int entry,int minute,int path) const
     if (!row.region.isEmpty()) time<<row.region;
     replace(next.schedules,time,QByteArray::number(minute));
     replace(next.schedules,keys+QStringList{"path"},QByteArray::number(path));
+    if (merged) next.geometry=next.schedules;
     next.parse();
-    require(readFile(folder+"/paths.json")==geometry,file+" changed paths");
+    if (!merged) require(readFile(folder+"/paths.json")==geometry,file+" changed paths");
     commit(file,schedules,next.schedules);
 }
 

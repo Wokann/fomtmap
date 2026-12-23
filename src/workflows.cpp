@@ -675,7 +675,7 @@ void Editor::loadRoutes()
                 for (int j=0;j<table.size();++j) if (table[j].path==id)
                     times[{table[j].minute,j+1<table.size()?table[j+1].minute:1440}]<<QString::number(n);
             }
-            show(it.key(),"data/npcs/"+it.key()+"/paths.json",id,path.facing,path.route,times,{});
+            show(it.key(),"data/npcs/"+it.key()+(npc.merged?"/schedule.json":"/paths.json"),id,path.facing,path.route,times,{});
         }
     }
     const QDir folder(project.root+"/src");

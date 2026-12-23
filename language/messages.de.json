@@ -1,4 +1,10 @@
 {
+  "Schedules": "Tagespläne",
+  "Paths": "Wege",
+  "Path": "Weg",
+  "Movement": "Bewegung",
+  "Start": "Start",
+  "Unreferenced": "Nicht verwendet",
   "Fishing areas": "Angelgebiete",
   "Field item slots": "Objekte aller Karten",
   "All maps": "Alle Karten",
