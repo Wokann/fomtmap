@@ -958,6 +958,7 @@ private slots:
             source.open(game,"jp");
             copy(source.mapSources.registry);
             for (const auto &path:source.mapSources.layoutPaths) copy(path);
+            for (const auto &path:source.mapSources.locationPaths) copy(path);
         }
         QVERIFY(QDir().mkpath(tmp.filePath("data/scripts")));
         for (QString dir:{"data/maps","graphics/maps"}) {
@@ -1052,9 +1053,10 @@ private slots:
         QVERIFY(p.extensionTarget(false).isEmpty());
         QCOMPARE(p.map.width,130);
         QCOMPARE(p.map.height,90);
+        const auto gardenFile=p.mapSources.layoutPaths.value("garden");
         p.removeLayout();
         QVERIFY(!p.names.contains("garden"));
-        QVERIFY(QFile::exists(tmp.filePath(p.mapSources.registry.isEmpty()?"data/maps/garden/layout.inc":"data/maps/garden/layout.json")));
+        QVERIFY(QFile::exists(tmp.filePath(gardenFile)));
         for (QString path:units+QStringList{"src/map_data.cc","src/map_terrain.cc","include/map_selection.h","graphics_file_rules.mk"}) {
             QFile src(game+'/'+path),dst(tmp.filePath(path));
             QVERIFY(src.open(QIODevice::ReadOnly) && dst.open(QIODevice::ReadOnly));

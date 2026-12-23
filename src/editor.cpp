@@ -403,6 +403,10 @@ QWidget *Editor::browser()
     bind(drop,"Remove layout","toolTip");
     auto extend=button("Expand map","extendLayout");
     mapBox->addWidget(row({duplicate,extend,drop},3));
+    auto location=button("Location layouts","locationLayouts");
+    mapBox->addWidget(location);
+    location->hide();
+    connect(location,&QPushButton::clicked,this,&Editor::manageLocation);
     connect(extend,&QPushButton::clicked,this,&Editor::extendLayout);
     connect(duplicate,&QPushButton::clicked,this,[this]{manageLayout(false);});
     connect(drop,&QPushButton::clicked,this,[this]{manageLayout(true);});
@@ -892,9 +896,11 @@ QWidget *Editor::sourcePane()
         }
         const auto token=SourceEdit::mapAtReference(body,target.selectionStart());
         if (!token.isEmpty()) {
-            const auto layout=project.layoutForMap(token);
+            const auto layout=project.layoutForMap(token,date.season==3);
             const auto current=project.map.name;
-            if (!layout.isEmpty() && current!=layout+"_winter" && !current.startsWith(layout+"_upgrade_")
+            const bool same=project.mapSources.regular.contains(token)?project.mapSources.usesLayout(token,current):
+                current==layout+"_winter" || current.startsWith(layout+"_upgrade_");
+            if (!layout.isEmpty() && !same
                 && !navigate(layout,true,true)) return;
         }
         mary->setTextCursor(target);
@@ -1163,7 +1169,7 @@ QWidget *Editor::inspector()
         auto symbol=attr.step.isEmpty()?attr.interact:attr.step;
         if (symbol.isEmpty()) return;
         const auto targets=project.destinations.value(symbol);
-        if (targets.size()==1) navigate(targets.first());
+        if (targets.size()==1) navigate(project.seasonalLayout(targets.first(),date.season==3));
         else displayScript(symbol);
     });
     return right;
@@ -1429,11 +1435,12 @@ void Editor::refresh(bool newProject,bool keepScript)
         updateGameNames();
         fieldIcons.load(project.root);
     }
+    findChild<QPushButton*>("locationLayouts")->setVisible(!project.mapSources.locations.isEmpty());
     // Explicitly opening a seasonal layout must keep the calendar consistent.
     if (date.season>=0) {
         int desired=date.season;
-        if (project.map.name.endsWith("_winter")) desired=3;
-        else if (date.season==3 && project.names.contains(project.map.name+"_winter")) desired=0;
+        if (project.seasonalLayout(project.map.name,false)!=project.map.name) desired=3;
+        else if (date.season==3 && project.seasonalLayout(project.map.name,true)!=project.map.name) desired=0;
         date.season=desired;
     }
     refreshCalendar();
@@ -1662,9 +1669,7 @@ QWidget *Editor::calendarControls()
         const int before=date.season;
         date.season=next;
         if (before!=date.season && date.season>=0 && !project.map.name.isEmpty()) {
-            auto base=project.map.name;
-            if (base.endsWith("_winter")) base.chop(7);
-            const auto target=date.season==3?base+"_winter":base;
+            const auto target=project.seasonalLayout(project.map.name,date.season==3);
             if (project.names.contains(target) && target!=project.map.name) {
                 const auto scroll=scrollPos(view);
                 if (!navigate(target)) {

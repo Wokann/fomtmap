@@ -130,7 +130,17 @@ QByteArray layoutRegistry(QJsonObject index,const QStringList &names,const QByte
         if (!rows.isEmpty()) rows+=",\n";
         rows+="        "+row.mid(1,row.size()-2).replace("\":\"","\": \"");
     }
-    if (index.size()!=1) return QJsonDocument(index).toJson();
+    if (index.size()!=1) {
+        const auto start=previous.indexOf("\"layouts\"");
+        const auto begin=previous.indexOf('{',start);
+        const auto end=previous.indexOf('}',begin);
+        if (start>=0 && begin>=0 && end>begin) {
+            auto updated=previous;
+            updated.replace(begin+1,end-begin-1,QByteArray("\n"+rows+"\n    ").replace("\n",newline(previous)));
+            if (QJsonDocument::fromJson(updated).object()==index) return updated;
+        }
+        return QJsonDocument(index).toJson();
+    }
     QByteArray result="{\n    \"layouts\": {\n"+rows+"\n    }\n}\n";
     return result.replace("\n",newline(previous));
 }
@@ -709,6 +719,9 @@ void Project::duplicateLayout(const QString &name)
         name.size()>40 || names.contains(name) || name=="count") reject("Invalid layout name: "+name);
     Changes changes(root);
     const auto data="data/maps/"+name, graphics="graphics/maps/"+name;
+    const bool grouped=!mapSources.locations.isEmpty() ||
+        mapSources.layoutPaths.value(map.name).contains("/layouts/");
+    const auto layoutDir=grouped?data+"/layouts/normal":data;
     const auto stem=symbolStem(name);
     QStringList receipt;
     const auto dataFile=mapSources.layoutFile;
@@ -781,12 +794,12 @@ void Project::duplicateLayout(const QString &name)
     }
     insert(maps,receipt,"MapData const gMapData[MAP_DATA_COUNT]",declarations);
     if (json) {
-        changes.create(data+"/layout.json",QJsonDocument(obj).toJson());
+        changes.create(layoutDir+"/layout.json",QJsonDocument(obj).toJson());
         auto &registry=changes.edit(mapSources.registry);
         auto index=QJsonDocument::fromJson(registry).object();
         auto entries=index.value("layouts").toObject();
         if (entries.contains(QString::fromLatin1(id)) || entries.size()!=names.size()) reject(mapSources.registry);
-        entries.insert(QString::fromLatin1(id),name+"/layout.json");
+        entries.insert(QString::fromLatin1(id),layoutDir.mid(QString("data/maps/").size())+"/layout.json");
         index.insert("layouts",entries);
         registry=layoutRegistry(index,QStringList(names)<<name,registry);
     } else {
@@ -802,10 +815,12 @@ void Project::duplicateLayout(const QString &name)
     insert(rules,receipt,"%.lz: % $(FOMT_LZ_TOOL)",codecs);
     QStringList created;
     try {
-        for (const auto &dir:{data,graphics}) {
+        QStringList dirs={data,graphics};
+        if (grouped) dirs<<data+"/layouts"<<layoutDir;
+        for (const auto &dir:dirs) {
             QDir parent(QFileInfo(root+'/'+dir).absolutePath());
-            if (parent.canonicalPath()!=parent.absolutePath() || !parent.mkdir(name)) reject(dir);
-            created<<dir;
+            if (parent.canonicalPath()!=parent.absolutePath() || !parent.mkdir(QFileInfo(dir).fileName())) reject(dir);
+            created.prepend(dir);
         }
         changes.apply(*this,name);
         editorSettings().setValue(registrationKey(root,name),receipt);
@@ -815,9 +830,45 @@ void Project::duplicateLayout(const QString &name)
     }
 }
 
+void Project::redirectLocation(QString token,QString layout,QString winter,QMap<int,QString> levels)
+{
+    const auto path=mapSources.locationPaths.value(token);
+    if (path.isEmpty() || mapSources.winter.contains(token)!=(!winter.isEmpty()) ||
+        levels.keys()!=mapSources.levels.value(token).keys()) reject("Invalid location: "+token);
+    Changes changes(root);
+    auto &body=changes.edit(path);
+    if (body!=mapSources.locationBytes.value(token)) reject("Changed on disk: "+path);
+    auto row=QJsonDocument::fromJson(body).object();
+    auto replace=[&](QJsonObject &obj,QString key,QString name) {
+        if (!names.contains(name)) reject("Unknown layout: "+name);
+        auto id="MAP_DATA_"+name.toUpper();
+        obj.insert(key,id);
+        const auto pattern=QRegularExpression("\""+key+"\"\\s*:\\s*\"(MAP_DATA_[A-Z0-9_]+)\"");
+        const auto m=pattern.match(QString::fromLatin1(body));
+        if (m.hasMatch()) body.replace(m.capturedStart(1),m.capturedLength(1),id.toLatin1());
+    };
+    replace(row,"layout",layout);
+    if (!winter.isEmpty()) replace(row,"winter",winter);
+    if (!levels.isEmpty()) {
+        auto values=row.value("levels").toObject();
+        for (auto it=levels.begin();it!=levels.end();++it) replace(values,QString::number(it.key()),it.value());
+        row.insert("levels",values);
+    }
+    if (QJsonDocument::fromJson(body).object()!=row) reject("Ambiguous location: "+path);
+    if (body==mapSources.locationBytes.value(token)) return;
+    const auto target=map.name;
+    changes.apply(*this,target,[&](const Project &result){
+        if (result.mapSources.locationPaths.value(token)!=path || result.mapSources.regular.value(token)!=layout ||
+            result.mapSources.winter.value(token)!=winter || result.mapSources.levels.value(token)!=levels)
+            reject("Location changed: "+token);
+    });
+}
+
 void Project::removeLayout()
 {
     const auto name=map.name;
+    for (const auto &token:mapSources.locations)
+        if (mapSources.usesLayout(token,name)) reject(mapSources.locationPaths.value(token)+": "+token+" -> "+name);
     if (names.size()<2 || names.last()!=name || !QRegularExpression("^[a-z][a-z0-9_]*$").match(name).hasMatch())
         reject("Only the last added layout can be removed");
     Changes changes(root);
@@ -873,7 +924,7 @@ void Project::removeLayout()
         auto &registry=changes.edit(mapSources.registry);
         auto index=QJsonDocument::fromJson(registry).object();
         auto entries=index.value("layouts").toObject();
-        if (entries.take("MAP_DATA_"+name.toUpper()).toString()!=name+"/layout.json") reject(name);
+        if ("data/maps/"+entries.take("MAP_DATA_"+name.toUpper()).toString()!=mapSources.layoutPaths.value(name)) reject(name);
         index.insert("layouts",entries);
         registry=layoutRegistry(index,names.mid(0,names.size()-1),registry);
         files<<mapSources.registry;

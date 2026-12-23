@@ -62,6 +62,7 @@ static void exercise(const Project &game,const QString &base)
     if (!game.mapSources.registry.isEmpty()) {
         copy(game.mapSources.registry);
         for (const auto &path:game.mapSources.layoutPaths) copy(path);
+        for (const auto &path:game.mapSources.locationPaths) copy(path);
     }
 
     Project p;
@@ -106,8 +107,24 @@ static void exercise(const Project &game,const QString &base)
         registry.replace(start,end-start,"#include \"generated/maps/layouts.inc\"\n");
         put("src/registry.cc",registry);
     }
+    const QString registryPath="data/maps/registry.json";
+    const auto registryBefore=read(registryPath);
+    auto manifest=QJsonDocument::fromJson(registryBefore).object();
+    auto paths=manifest.value("layouts").toObject();
+    const QString nested="sample/layouts/normal/layout.json";
+    check(QDir().mkpath(tmp.filePath("data/maps/sample/layouts/normal")),nested);
+    put("data/maps/"+nested,read("data/maps/"+paths.value("MAP_DATA_FARM").toString()));
+    paths.insert("MAP_DATA_FARM",nested);
+    manifest.insert("layouts",paths);
+    manifest.insert("locations",QJsonArray{"sample/map.json","alternate.json"});
+    const QByteArray season=R"({"map":"MAP_SAMPLE","layout":"MAP_DATA_FARM","winter":"MAP_DATA_FARM_WINTER"})";
+    const QByteArray house=R"({"map":"MAP_OTHER","layout":"MAP_DATA_FARMHOUSE","upgrade":"house","levels":{"1":"MAP_DATA_FARMHOUSE_UPGRADE_1","2":"MAP_DATA_FARMHOUSE_UPGRADE_2"}})";
+    put("data/maps/sample/map.json",season);
+    put("data/maps/alternate.json",house);
+    put(registryPath,QJsonDocument(manifest).toJson());
     p.open(root,"us");
-    check(p.names==names,"Enum ordering");
+    check(p.names==names && p.layoutForMap("MAP_SAMPLE",true)=="farm_winter" &&
+          p.layoutForMap("MAP_OTHER",false,2)=="farmhouse_upgrade_2","Location indexing");
     p.load("farm");
     p.duplicateLayout("second_test");
     check(read("src/registry.cc").contains("gMapSecondTestTilemapLayer0Lz") &&
@@ -116,8 +133,26 @@ static void exercise(const Project &game,const QString &base)
     const auto width=p.map.width;
     p.extendLayout(width+2,p.map.height+2);
     check(p.map.width==width+2,"JSON resize");
+    check(p.mapSources.layoutPaths.value("second_test")=="data/maps/second_test/layouts/normal/layout.json","Grouping");
+    auto blocked=[&]{
+        try { p.removeLayout(); } catch (const std::exception &e) {
+            return QString::fromUtf8(e.what()).contains("-> second_test");
+        }
+        return false;
+    };
+    p.redirectLocation("MAP_SAMPLE","second_test","farm_winter",{});
+    check(p.layoutForMap("MAP_SAMPLE")=="second_test" && blocked(),"Normal reference");
+    p.redirectLocation("MAP_SAMPLE","farm","second_test",{});
+    check(p.seasonalLayout("farm",true)=="second_test" && blocked(),"Winter reference");
+    p.redirectLocation("MAP_SAMPLE","farm","farm_winter",{});
+    p.redirectLocation("MAP_OTHER","farmhouse",{},{{1,"second_test"},{2,"farmhouse_upgrade_2"}});
+    check(p.locationForLayout("second_test")=="MAP_OTHER" && blocked(),"Upgrade reference");
+    p.redirectLocation("MAP_OTHER","farmhouse",{},{{1,"farmhouse_upgrade_1"},{2,"farmhouse_upgrade_2"}});
+    check(read("data/maps/sample/map.json")==season && read("data/maps/alternate.json")==house,"Location round trip");
     p.removeLayout();
     check(p.names==names,"JSON unregister");
+    put(registryPath,registryBefore);
+    p.open(root,"us");
     p.load("farm");
     const auto event=p.newEvent("Sample",{});
     check(read("data/scripts/"+event+format.source).contains(format.headers().first().toLatin1()),event);

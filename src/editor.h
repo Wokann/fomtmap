@@ -85,6 +85,7 @@ private:
     void removeEvent();
     void unbindEvent(bool global);
     void manageLayout(bool remove);
+    void manageLocation();
     void extendLayout();
     void restoreExtension(bool redo);
     QSize smallerLayout,largerLayout;

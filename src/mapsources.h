@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QMap>
 #include <QSet>
 #include <QStringList>
 
@@ -12,6 +13,14 @@ struct MapSources {
     QHash<QString, Resource> graphics;
     QString layoutFile, layouts, sceneTiles;
     QString registry;
+    QStringList locations;
+    QHash<QString,QString> regular,winter,locationPaths,upgrades;
+    QHash<QString,QMap<int,QString>> levels;
+    QHash<QString,QByteArray> locationBytes;
+    bool usesLayout(const QString &token,const QString &name) const {
+        return !name.isEmpty() && (regular.value(token)==name || winter.value(token)==name ||
+                                   levels.value(token).values().contains(name));
+    }
     QStringList layoutNames;
     QHash<QString,QString> layoutPaths;
     QStringList fields(const QString &root,const QString &name) const;

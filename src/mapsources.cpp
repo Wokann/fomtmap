@@ -219,7 +219,9 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         return;
     }
     registry=path;
-    const auto table=QJsonDocument::fromJson(input(root,path)).object().value("layouts").toObject();
+    const auto manifest=QJsonDocument::fromJson(input(root,path)).object();
+    const auto table=manifest.value("layouts").toObject();
+    static const Regex relative(R"(^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.json\z)");
     const QString header="include/map_selection.h";
     const auto source=QString::fromLatin1(input(root,header));
     static const Regex entry(R"((?m)^\s*(MAP_DATA_[A-Z0-9_]+)\s*=\s*(0x[\da-fA-F]+|\d+)\s*,)");
@@ -234,7 +236,6 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
         const auto file=table.value(key).toString();
         if (!ok || order.contains(index) || layoutPaths.contains(name))
             fail(header+": invalid or duplicate layout "+key);
-        static const Regex relative(R"(^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*\.json$)");
         if (!relative.match(file).hasMatch() || file=="registry.json" || file.endsWith('\n'))
             fail(path+": missing or invalid path for "+key);
         order.insert(index,name);
@@ -243,6 +244,41 @@ void MapSources::scan(const QString &root,const QString &region,const QString &l
     if (table.isEmpty() || table.size()!=order.size() || order.lastKey()!=order.size()-1)
         fail(path+": layout IDs do not match "+header);
     layoutNames=order.values();
+    if (!manifest.contains("locations")) return;
+    if (!manifest.value("locations").isArray()) fail(path+": invalid locations");
+    static const Regex key(R"(^MAP_[A-Z0-9_]+\z)");
+    for (const auto &entry:manifest.value("locations").toArray()) {
+        const auto relativePath=entry.toString();
+        if (!relative.match(relativePath).hasMatch()) fail(path+": invalid location path "+relativePath);
+        const auto file="data/maps/"+relativePath;
+        if (file==path || layoutPaths.values().contains(file)) fail(path+": overlapping file "+file);
+        const auto bytes=input(root,file);
+        const auto row=QJsonDocument::fromJson(bytes).object();
+        const auto map=row.value("map").toString();
+        if (!key.match(map).hasMatch() || map.startsWith("MAP_DATA_") || regular.contains(map))
+            fail(file+": invalid or duplicate map "+map);
+        auto lookup=[&](QJsonValue value) {
+            const auto id=value.toString();
+            if (!table.contains(id)) fail(file+": invalid layout "+id);
+            return id.mid(9).toLower();
+        };
+        regular.insert(map,lookup(row.value("layout")));
+        if (row.contains("winter")) winter.insert(map,lookup(row.value("winter")));
+        if (row.contains("levels") || row.contains("upgrade")) {
+            const auto kind=row.value("upgrade").toString();
+            const auto entries=row.value("levels").toObject();
+            if (kind.isEmpty() || entries.isEmpty() || winter.contains(map)) fail(file+": invalid upgrade");
+            upgrades.insert(map,kind);
+            for (auto it=entries.begin();it!=entries.end();++it) {
+                const int n=it.key().toInt();
+                if (n<1 || QString::number(n)!=it.key()) fail(file+": invalid level "+it.key());
+                levels[map].insert(n,lookup(it.value()));
+            }
+        }
+        locations<<map;
+        locationPaths.insert(map,file);
+        locationBytes.insert(map,bytes);
+    }
 }
 
 QStringList MapSources::fields(const QString &root,const QString &name) const

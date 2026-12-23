@@ -181,7 +181,7 @@ void Editor::followSymbol(const QString &symbol)
         return;
     }
     if (symbol.startsWith("MAP_")) {
-        const auto name=project.layoutForMap(symbol);
+        const auto name=project.layoutForMap(symbol,date.season==3);
         if (project.names.contains(name)) navigate(name,true,true);
         else status->setText(t("Layout removed")+" "+symbol);
         return;
@@ -606,9 +606,12 @@ void Editor::loadRoutes()
     scheduleTables.clear();
     activeRows.clear();
     routes->clear();
-    QString layout=project.map.name;
-    layout.remove(QRegularExpression("(_winter|_upgrade_[0-9]+)$"));
-    npcMap="MAP_"+layout.toUpper();
+    npcMap=project.locationForLayout(project.map.name);
+    if (npcMap.isEmpty()) return;
+    const auto layout=npcMap.mid(4).toLower();
+    const auto level=project.mapSources.regular.contains(npcMap)?
+        project.mapSources.levels.value(npcMap).key(project.map.name,0):
+        (project.map.name==layout?0:project.map.name.right(1).toInt());
     QFile constants(ScriptFormat::constants(project.root,"maps"));
     if (!constants.open(QIODevice::ReadOnly)) return;
     const auto match=QRegularExpression("\\bMAP_"+QRegularExpression::escape(layout.toUpper())+
@@ -649,11 +652,10 @@ void Editor::loadRoutes()
             // The logical location is shared by all upgrade levels. Construction
             // happens in the previous room. Family routines use the large house.
             if (layout=="farmhouse") {
-                const int level=project.map.name==layout?0:project.map.name.right(1).toInt();
                 if (name=="gotz" && index>=18 && index<=20 && index-18!=level) continue;
                 if (level<2 && QStringList{"ann","elli","karen","mary","popuri","child"}.contains(name)) continue;
             }
-            if (name=="gotz" && (layout=="barn" || layout=="chicken_coop") && layout!=project.map.name) continue;
+            if (name=="gotz" && (layout=="barn" || layout=="chicken_coop") && level>0) continue;
             QPoint pos(path.captured(2).toInt(),path.captured(3).toInt());
             const bool speed=path.captured(6)=="true" || path.captured(6)=="1";
             auto motion=ScheduleRoute::forPreview(pos,speed,path.captured(1).isEmpty()?QString():points.value(path.captured(1).toInt()));

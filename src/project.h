@@ -81,7 +81,10 @@ public:
     QHash<QString,QString> fieldScripts;
     QStringList warnings;
     QHash<QString,QStringList> destinations, eventMaps, eventSites;
-    QString layoutForMap(QString token) const;
+    QString layoutForMap(QString token,bool winter=false,int level=0) const;
+    QString locationForLayout(QString name) const;
+    QString seasonalLayout(QString name,bool winter) const;
+    void redirectLocation(QString token,QString layout,QString winter,QMap<int,QString> levels);
     QHash<QString,QString> firstTrigger;
     int eventIndex(const Terrain &entry);
     int scriptLine(const QString &symbol) const { return lines.value(symbol,1); }

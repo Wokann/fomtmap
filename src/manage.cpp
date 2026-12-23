@@ -99,6 +99,61 @@ void Editor::restoreExtension(bool redo)
     }
 }
 
+void Editor::manageLocation()
+{
+    const auto &sources=project.mapSources;
+    if (sources.locations.isEmpty()) return;
+    QDialog dialog(this);
+    dialog.setWindowTitle(t("Location layouts"));
+    auto form=new QFormLayout(&dialog);
+    auto place=new QComboBox;
+    place->setObjectName("locationToken");
+    place->addItems(sources.locations);
+    place->setCurrentText(project.locationForLayout(project.map.name));
+    form->addRow(t("Location"),place);
+    auto file=new QLabel;
+    file->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    form->addRow(file);
+    auto fields=new QFormLayout;
+    form->addRow(fields);
+    QMap<int,QComboBox*> boxes;
+    auto populate=[&]{
+        const auto token=place->currentText();
+        file->setText(sources.locationPaths.value(token));
+        boxes.clear();
+        while (fields->rowCount()) fields->removeRow(0);
+        auto add=[&](int id,QString title,QString selected){
+            auto box=new QComboBox;
+            box->setObjectName("layoutChoice"+QString::number(id));
+            box->addItems(project.names);
+            box->setCurrentText(selected);
+            fields->addRow(title,box);
+            boxes.insert(id,box);
+        };
+        add(0,t("Base layout"),sources.regular.value(token));
+        if (sources.winter.contains(token)) add(-1,t("Winter"),sources.winter.value(token));
+        const auto levels=sources.levels.value(token);
+        for (auto it=levels.begin();it!=levels.end();++it)
+            add(it.key(),t("Upgrade %1").arg(it.key()),it.value());
+    };
+    populate();
+    connect(place,&QComboBox::currentTextChanged,&dialog,populate);
+    auto buttons=new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel);
+    form->addRow(buttons);
+    connect(buttons,&QDialogButtonBox::accepted,&dialog,&QDialog::accept);
+    connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+    if (!dialog.exec() || !prepareRegistration()) return;
+    const auto token=place->currentText();
+    QMap<int,QString> levels;
+    for (auto it=boxes.begin();it!=boxes.end();++it)
+        if (it.key()>0) levels.insert(it.key(),it.value()->currentText());
+    try {
+        project.redirectLocation(token,boxes.value(0)->currentText(),
+            boxes.contains(-1)?boxes.value(-1)->currentText():QString(),levels);
+        refresh(true);
+    } catch (const std::exception &e) { showError(QString::fromUtf8(e.what())); }
+}
+
 void Editor::manageLayout(bool remove)
 {
     if (project.root.isEmpty()) return;

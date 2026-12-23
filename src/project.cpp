@@ -218,8 +218,35 @@ QStringList Project::indexMaps()
     return terrainSymbols.values();
 }
 
-QString Project::layoutForMap(QString token) const
+QString Project::locationForLayout(QString name) const
 {
+    QString base=name;
+    base.remove(QRegularExpression("(_winter|_upgrade_[0-9]+)$"));
+    const auto inferred="MAP_"+base.toUpper();
+    QStringList matches;
+    for (const auto &token:mapSources.locations)
+        if (mapSources.usesLayout(token,name))
+            matches<<token;
+    if (matches.contains(inferred)) return inferred;
+    if (!matches.isEmpty()) return matches.first();
+    return mapSources.regular.contains(inferred)?QString():inferred;
+}
+
+QString Project::seasonalLayout(QString name,bool winter) const
+{
+    const auto token=locationForLayout(name);
+    if (mapSources.regular.contains(token)) return mapSources.winter.contains(token)?layoutForMap(token,winter):name;
+    if (!mapSources.locationBytes.isEmpty()) return name;
+    auto base=name;
+    if (base.endsWith("_winter")) base.chop(7);
+    const auto target=winter?base+"_winter":base;
+    return names.contains(target)?target:name;
+}
+
+QString Project::layoutForMap(QString token,bool winter,int level) const
+{
+    if (winter && mapSources.winter.contains(token)) return mapSources.winter.value(token);
+    if (mapSources.regular.contains(token)) return mapSources.levels.value(token).value(level,mapSources.regular.value(token));
     token.remove(QRegularExpression("^MAP_(?:DATA_)?"));
     token=token.toLower();
     if (names.contains(token)) return token;
@@ -270,13 +297,18 @@ void Project::indexScripts(const QStringList &terrainSymbols)
             const auto function=body.mid(match.capturedEnd(),nextFunction.hasMatch()?
                 nextFunction.capturedStart()-match.capturedEnd():-1);
             static const QRegularExpression mapToken(R"(\bMAP_[A-Z0-9_]+\b)");
-            for (auto m=mapToken.globalMatch(function);m.hasNext();) add(symbol,layoutForMap(m.next().captured()));
+            for (auto m=mapToken.globalMatch(function);m.hasNext();) {
+                const auto token=m.next().captured();
+                add(symbol,layoutForMap(token));
+                if (mapSources.winter.contains(token)) add(symbol,mapSources.winter.value(token));
+                for (const auto &level:mapSources.levels.value(token)) add(symbol,level);
+            }
             for (auto c=call.globalMatch(function);c.hasNext();) {
                 const auto other=c.next().captured(1);
                 related[symbol]<<other;
                 related[other]<<symbol;
             }
-            static const QRegularExpression change(R"(\bChangeMap\s*\(\s*MAP_(\w+))");
+            static const QRegularExpression change(R"(\bChangeMap\s*\(\s*(MAP_\w+))");
             for (auto jump=change.globalMatch(function);jump.hasNext();) {
                 const auto target=layoutForMap(jump.next().captured(1));
                 if (names.contains(target) && !destinations[symbol].contains(target))
